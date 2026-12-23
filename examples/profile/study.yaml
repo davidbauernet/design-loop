@@ -1,0 +1,29 @@
+schema_version: 1
+required_devices: [desktop, mobile]
+scenarios:
+  promotion:
+    goal: You’ve been promoted and want your account to show your new position as Product Designer.
+    start_path: /
+    fixture_ref: profile.penny.v1
+    required: true
+    outcome_check: profile.title.persisted
+    destinations: [profile.professional.editor]
+    action_baseline: 7
+rubric:
+  accepted_offering:
+    - personal budgeting
+    - a personal finance tool
+    - a service to manage a personal budget
+    - manages everyday money and expenses
+  accepted_audience:
+    - people managing their own finances
+    - people managing everyday finances
+    - people who want to track their personal spending
+    - individuals managing their own money
+  essential_cues:
+    budget_summary: [budget summary, budget overview, budget balance]
+    account_entry: [account entry point, account menu, account link]
+  thresholds:
+    completion: 90
+    comprehension: 90
+exclusions: []

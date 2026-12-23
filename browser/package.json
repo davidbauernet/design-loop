@@ -1,0 +1,20 @@
+{
+  "name": "design-loop-browser",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "calibrate": "node calibrate.mjs",
+    "preview": "node preview.mjs"
+  },
+  "dependencies": {
+    "axe-core": "4.11.1",
+    "pixelmatch": "7.1.0",
+    "playwright": "1.56.1",
+    "pngjs": "7.0.0"
+  }
+}

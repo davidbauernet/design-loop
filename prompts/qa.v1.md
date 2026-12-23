@@ -1,0 +1,1 @@
+Compare matching states of the supplied design and build. Check every required interaction and gate against the locked rules. Attach evidence to each verdict. Classify implementation, design and specification issues separately. Return a FidelityReport and leave fixes to the responsible owner.

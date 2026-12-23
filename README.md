@@ -1,1 +1,100 @@
-# design-loop
+# Design loop
+
+This repository implements the local Penny Edit Profile pilot in [the master plan](MASTER_PLAN.md). A Python CLI controls a SQLite ledger, a separately versioned React prototype, Playwright QA, scripted desktop and mobile sessions, and static HTML reports. Run commands from the repository root.
+
+**Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
+
+## Install
+
+Use Linux, Python 3.12, SQLite 3.38+ with JSON, Git, Node 22.12+ and npm. The build uses `prlimit` from util-linux. Use an unprivileged account. Install Chromium system libraries in the environment ahead of time.
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --require-hashes -r requirements.lock
+python -m pip install --no-build-isolation --no-deps -e .
+npm ci --prefix browser
+npm ci --prefix templates/react
+(cd browser && npx playwright install chromium)
+design-loop doctor --offline
+```
+
+The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker prefers Playwright's locked browser. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
+
+## Try the pilot
+
+```sh
+python scripts/pilot.py --mode supervised
+```
+
+The script creates a new private project, supplies the demonstration answer and scripted review decisions, tests two releases and runs a separate holdout. It prints each checkpoint and the final HTML path. Other fixture modes are `autonomous`, `creative_director` and `research_only`. Each invocation gets a new project unless you pass `--project NAME`.
+
+To make the decisions yourself, run the following commands individually. Replace RUN_ID with the ID from start. Exit code 3 means the controller saved a checkpoint and is waiting for intervention.
+
+```sh
+design-loop init --project penny --brief examples/profile/brief.yaml --config config/defaults.yaml
+design-loop start penny --offline --mode supervised --study examples/profile/study.yaml
+design-loop inbox RUN_ID
+design-loop answer RUN_ID CLR-001 --file examples/profile/resolution.json
+design-loop report RUN_ID --open-index-path
+design-loop review RUN_ID --action continue --reason "Retest clearer section labels"
+design-loop review RUN_ID --action select --reason "Check the qualifying revision on a fresh panel"
+design-loop status RUN_ID --json
+```
+
+The first wait is the designer question about which profile section opens. The designer may revise the rationale and attribution in the sample answer. The supported behavior, screens and checks remain those in `examples/profile/resolution.json`. A different behavior requires new interaction checks and an implementation. In director mode provide `--direction labels` or `--direction overview` with a continuation. Labels change the section names. Overview adds guidance and retains the original labels. For supervised redirection, use `--action redirect --direction overview --protect section-labels`. Repeat `--protect` to preserve the dashboard, employer, overview copy or section labels. A conflicting direction is rejected. Each continuation creates a separate Git commit and design ID. In research-only mode pass `--source-file fixture:penny` and use a fresh project. To fork a frozen iteration in the same project pass `--from-iteration ITERATION_ID --branch NAME`.
+
+Every command accepts `--json`. For automated mutations of existing runs also pass `--request-id UUID --expected-revision N` using the revision from the latest status. Replay a lost request with the original arguments. For a different action, read a fresh revision and allocate another request ID. Codes are 0 for success, 2 for invalid input, 3 for intervention, 4 for conflict and 5 for execution failure. Use `--help` for command flags. Pause and cancel can queue while the writer is busy. The controller checks signals at phase and session batch boundaries, so already running work may take time to finish. Inspect `queued_control` in status. Resume observes retry deadlines. A pending review still needs a decision.
+
+## Inspect evidence and recover
+
+The default project root is `projects/`. Set `DESIGN_LOOP_PROJECTS` to choose another private directory. Each project contains a ledger, offline file inventory, prototype Git objects, command receipts and a run-level index. Open the returned HTML path locally. Per-iteration directories contain the design snapshot, interaction specs, build digests, QA measurements, traces, screenshots, recordings, session proof, reports and manifest. Holdout evidence lives in a separate validation directory. Keep raw artifacts private.
+
+To rebuild a tested version in an empty directory, read its commit from the index and its edition from the exported design-loop.json. Replace COMMIT and the project name below.
+
+```sh
+mkdir -p scratch/rebuild
+git -C projects/penny/prototype archive COMMIT | tar -x -C scratch/rebuild
+(cd scratch/rebuild && npm ci && PENNY_VERSION=$(node -p "require('./design-loop.json').edition") npm run build)
+```
+
+Back up at a stopped checkpoint. Restore to a fresh project root outside the active project tree to avoid duplicate run IDs.
+
+```python
+from design_loop.storage import Ledger
+
+with Ledger("projects/penny") as project:
+    project.backup("backups/penny")
+with Ledger.restore("backups/penny", "restored/penny") as restored:
+    restored.artifacts.verify()
+```
+
+Set `DESIGN_LOOP_PROJECTS=restored` before resuming the restored run. If a controller was killed, wait for its lease to expire. Inspect status and use `resume` to reconcile. A damaged inventory, changed bundle or missing evidence needs inspection. Never substitute a passing score.
+
+Use `design-loop verify RUN_ID` to check the sealed files, Git tags, candidate inputs and recorded scores for every reported iteration. This also lists the number of retired files. A restored project must retain the separate prototype Git repository. Existing runs without the required evidence seals cannot acquire them by revisiting a review. Preserve those runs as historical records and start a fresh study.
+
+Run `design-loop purge-expired RUN_ID` for project-wide retention maintenance. The default 30-day clock starts at closure. The command records expiry before deleting eligible recording files and refreshes the history pages. Keep the private backups on an appropriate retention schedule too.
+
+## Supervised host workflow
+
+Use the approved Penny source, a designated disposable destination and a separate identity for each host role. Run `doctor --live` for a capability report. Without explicit `--probe-model` it sends no model request. The optional vision probe is billable. After a supervised disposable run, `doctor --live --probe-model --proof-run RUN_ID` checks that run's local evidence, model response, configured prices and isolation capability. A prior export alone cannot prove the current connector session is authenticated.
+
+1. Configure `DESIGN_LOOP_MODEL`, `OPENAI_API_KEY`, `DESIGN_LOOP_MODEL_MAX_INPUT_TOKENS`, `DESIGN_LOOP_INPUT_USD_PER_MILLION` and `DESIGN_LOOP_OUTPUT_USD_PER_MILLION` through the operator environment. Set a cost cap in the project YAML. Calls with a cap require a bounded price estimate. `--offline --agent-adapter sdk` uses the local Penny design with **billable** participants. The default `--offline` run uses scripts.
+2. Supply `DESIGN_LOOP_PAPER_DESTINATION` before the capability job. Set `DESIGN_LOOP_PAPER_PROBE_SOURCE` only for an approved disposable whole-file probe. Initialize a separate project and start with `--mode supervised --source-file FILE_ID` and the study. Omit `--offline` for host work. The CLI coordinates authenticated connector operators. It has no direct connector login or unattended write path.
+3. Provision distinct SHA-256 verifiers in `DESIGN_LOOP_HOST_<ROLE>_TOKEN_SHA256` for the controller, designer, QA and researcher roles. Inject the corresponding secret as `DESIGN_LOOP_HOST_TOKEN` only in the designated operator process. Keep the ledger and environment private. These are local operator checks within a trusted workspace.
+4. Inspect `inbox`. Claim with `claim RUN_ID --job JOB --actor ROLE`. Use the returned work order and evidence schema to perform only the assigned operation. Submit with `submit RUN_ID --job JOB --actor ROLE --attempt N --file RECEIPT.json`. The receipt contains version 1, job, attempt, input_revision, actor, kind and evidence. Copy those identifiers from the claim and set kind to the work order's kind. For semantic judgments, send only the blinded work order to each reviewer.
+5. A native copy requires demonstrated whole-file capability and disposable copy equivalence. If the connector only duplicates nodes, wait for the manual-copy request. Duplicate the entire file in the approved destination with the requested name, then use `attach-copy RUN_ID --file-id CHILD --destination DESTINATION`. The QA operator must verify the child and unchanged parent. Reconcile lost receipts before repeating any write. Only approved child text changes are allowed. The host records inspected JSX and screenshot bytes. The calibrated template is tested against the approved Paper renders. Uploaded JSX is retained for inspection.
+6. For an uncertain model charge, check the provider statement. Use `reconcile-cost RUN_ID --charge ID --provider-ref REF --actual-microdollars N --reason REASON` only after verification. Unknown charges retain their reservations. A null cap allows spending and does not imply zero cost.
+
+Untrusted source compilation requires Linux, bubblewrap and a delegated writable cgroup v2 subtree with CPU, memory and process controls, optionally identified by `DESIGN_LOOP_BUILD_CGROUP`. The probe tests private mounts, host socket and network isolation, and process-tree limits. Failed probes disable imported builds. The shared offline Chromium worker also rejects imported bundles. The trusted fixture path remains available.
+
+## Tests
+
+```sh
+python -m pytest
+npm --prefix browser test
+DESIGN_LOOP_E2E=1 python -m pytest
+design-loop doctor --live
+```
+
+The last command reports blockers when live prerequisites remain unverified. It does not send prompts, expose keys or mutate the Paper workspace. See [the operator skill](.agents/skills/design-loop/SKILL.md) for review and handoff instructions.

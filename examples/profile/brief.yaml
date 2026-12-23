@@ -1,0 +1,34 @@
+product:
+  name: Penny
+  product: Personal finance website for budgeting and everyday money management.
+  audience:
+    - People managing their own everyday finances
+    - People updating account details after a change at work
+  assumptions:
+    - Participants use synthetic accounts and balances.
+    - A promotion changes the job title and preserves the employer.
+  user_goals:
+    - Review an everyday budget.
+    - Keep account information current after a promotion.
+  business_goals:
+    - Make self-service account updates accurate and durable.
+    - Help customers find their current account and budget information.
+  journeys:
+    - Understand the signed-in dashboard.
+    - Update a job title in the account profile and verify the saved value.
+  constraints:
+    - Use the mock account service for all profile changes.
+    - Preserve the current employer when updating a job title.
+  source_file: null
+creative:
+  principles:
+    - Use editorial typography and a restrained palette.
+    - Keep account sections concise and direct.
+    - Give clear feedback on saves and validation errors.
+  references: []
+  protected:
+    - Editorial typography
+    - Penny brand palette
+    - Dashboard budget summary
+  freedom: Clarify labels and navigation while preserving the dashboard and profile layout.
+  approved_by: Offline pilot fixture

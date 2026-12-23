@@ -1,0 +1,9 @@
+{
+  "request_ref": "CLR-001",
+  "decision": "Open Personal Information from the account overview. From a section, open its existing tab. Show tabs for Personal Information, Professional Information and Account Preferences.",
+  "rationale": "The overview has no active section. Preserve the user's context when they begin editing from an individual section.",
+  "decided_by": "designer",
+  "spec_ref": "specs/interactions.json",
+  "changed_screens": ["account.overview", "profile.personal", "profile.professional", "profile.preferences"],
+  "checks": ["profile.overview.entry", "profile.personal.entry", "profile.professional.entry", "profile.preferences.entry", "save.success", "save.error"]
+}
