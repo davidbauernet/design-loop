@@ -193,3 +193,21 @@ design-loop design submit --file approved/proposal.json
             inputs=tmp_path,
             script="""printf '%s\n' '{"version":1,"op":"review.approve","args":{},"role":"operator"}'""",
         )
+
+
+def test_job_schema_includes_the_actual_proposal_payloads():
+    schema = job_cli.request_schema("engineer")
+    docs = {
+        v["properties"]["op"]["const"]: v["properties"]["args"]["properties"][
+            "document"
+        ]
+        for v in schema["oneOf"]
+    }
+    assert set(docs["prototype.submit"]["required"]) == {
+        "design_ref",
+        "spec_ref",
+        "resolution_ref",
+        "check",
+    }
+    assert "blocked_jobs" in docs["clarification.ask"]["required"]
+    assert all(not model["additionalProperties"] for model in docs.values())

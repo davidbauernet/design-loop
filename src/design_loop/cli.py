@@ -356,14 +356,22 @@ def dispatch(args):
         else:
             row = ledger.get_run(args.run_id)
             if row["legacy_readonly"]:
-                if cmd not in ("status", "inbox"):
+                if cmd not in READS:
                     raise ConflictError("migrated legacy run is read-only")
-                return {
+                index = ledger.artifacts.resolve(f"runs/{args.run_id}/index.html")
+                result = {
                     **{k: row[k] for k in ("revision", "phase", "status", "reason")},
                     "run_id": args.run_id,
                     "legacy_readonly": True,
                     "next_actions": [],
-                }, 0
+                    "artifact_paths": {"index": str(index)} if index.is_file() else {},
+                }
+                if cmd == "verify":
+                    result["verified_legacy_files"] = ledger.artifacts.verify(
+                        run_id=args.run_id
+                    )
+                    result["workspace_build_verified"] = False
+                return result, 0
             use_workspace = row["workflow_version"] == 3
         if use_workspace:
             from . import workspace_cli

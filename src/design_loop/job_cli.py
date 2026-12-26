@@ -15,6 +15,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .canvas import CanvasManifest, Key, Position
+from .contracts import ClarificationRequest, InteractionSpec
+from .models import Record, Text
 
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_PACKET_BYTES = 1024 * 1024
@@ -23,6 +25,26 @@ CLIENT = Path(__file__).with_suffix(".mjs")
 ROLE_OPERATIONS = {
     "designer": ("canvas.arrange", "design.submit", "clarification.answer"),
     "engineer": ("prototype.submit", "clarification.ask"),
+}
+
+
+class Decision(Record):
+    destination: Text
+    rationale: Text
+
+
+class Handoff(Record):
+    design_ref: Text
+    spec_ref: Text
+    resolution_ref: Text
+    check: Text
+
+
+DOCUMENTS = {
+    "design.submit": InteractionSpec,
+    "prototype.submit": Handoff,
+    "clarification.ask": ClarificationRequest,
+    "clarification.answer": Decision,
 }
 
 
@@ -110,6 +132,13 @@ def parse_request(raw: bytes, *, role: str) -> JobRequest:
     return JobRequest(version=1, op=op, args=args)
 
 
+def _argument_schema(op: str) -> dict:
+    schema = ARGS[op].model_json_schema()
+    if op in DOCUMENTS:
+        schema["properties"]["document"] = DOCUMENTS[op].model_json_schema()
+    return schema
+
+
 def request_schema(role: str) -> dict:
     """Return the allowed request schemas for this worker role."""
     if role not in ROLE_OPERATIONS:
@@ -122,7 +151,7 @@ def request_schema(role: str) -> dict:
                 "properties": {
                     "version": {"type": "integer", "const": 1},
                     "op": {"const": op},
-                    "args": ARGS[op].model_json_schema(),
+                    "args": _argument_schema(op),
                 },
                 "required": ["version", "op", "args"],
                 "additionalProperties": False,

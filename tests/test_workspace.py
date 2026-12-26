@@ -247,3 +247,53 @@ def test_denied_operator_mutations_and_cancel(project):
     assert code == 0 and closed["status"] == "CANCELLED" and not closed["next_actions"]
     with pytest.raises(ConflictError):
         mutation(closed, "resume")
+
+
+def test_snapshot_is_independent_of_current_template_and_ref_drift_blocks_answer(
+    project, monkeypatch
+):
+    state, _ = start()
+    with monkeypatch.context() as m:
+        m.setattr(penny, "TEMPLATE", project / "intentionally-absent")
+        m.setattr(penny, "CANVAS", project / "intentionally-absent")
+        manifest, _, refs = penny.snapshot(project, state["base_commit"])
+        assert set(refs) == {f.id for f in manifest.frames}
+    repo = project / "repository"
+    changed = build._git(
+        repo,
+        "commit-tree",
+        build._git(repo, "rev-parse", penny.REF + "^{tree}"),
+        "-p",
+        state["base_commit"],
+        "-m",
+        "simulate unrelated controller write",
+    )
+    build._git(repo, "update-ref", penny.REF, changed, state["base_commit"])
+    with pytest.raises(ConflictError, match="base changed"):
+        mutation(state, "answer", "CLR-001", "--file", ANSWER)
+    assert command("status", state["run_id"])[0]["revision"] == state["revision"]
+    assert build._git_ref(repo, penny.REF) == changed
+
+
+def test_lost_operator_response_after_committing_answer(project, monkeypatch):
+    state, _ = start()
+    request = new_id()
+
+    def crash(self):
+        raise SystemExit("answer committed before handoff")
+
+    with monkeypatch.context() as m:
+        m.setattr(workspace.Workspace, "drive", crash)
+        with pytest.raises(SystemExit):
+            mutation(state, "answer", "CLR-001", "--file", ANSWER, request=request)
+    result, code = mutation(
+        state, "answer", "CLR-001", "--file", ANSWER, request=request
+    )
+    assert code == 0 and result["handoff"]
+    with Ledger(project) as ledger:
+        assert (
+            ledger.conn.execute(
+                "SELECT count(*) FROM documents WHERE kind='resolution'"
+            ).fetchone()[0]
+            == 1
+        )

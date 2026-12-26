@@ -16,7 +16,8 @@ from .adapters import agents, authoring, build
 from .adapters import penny_workspace as penny
 from .canvas import CanvasManifest, layout_digest, render_input_digest
 from .controller import RunContext
-from .models import Record, Text
+from .job_cli import Decision, Handoff
+from .models import Record
 from .storage import ConflictError, LeaseError, json_data, new_id, stable_op_key
 
 QUESTION = "CLR-001"
@@ -38,18 +39,6 @@ BASES = {
 class Brief(Record):
     product: contracts.ProjectBrief
     creative: contracts.CreativeBrief
-
-
-class Decision(Record):
-    destination: Text
-    rationale: Text
-
-
-class Handoff(Record):
-    design_ref: Text
-    spec_ref: Text
-    resolution_ref: Text
-    check: Text
 
 
 @dataclass(frozen=True)
@@ -217,12 +206,14 @@ class Workspace(RunContext):
             ):
                 raise ConflictError("workspace is inactive")
             base = self.doc(BASES[op])
-            # Reissuing after an interruption always fences the previous channel.
-            db.execute(
-                "UPDATE jobs SET status='cancelled',lease_until=NULL WHERE run=? AND status IN ('leased','queued','retry_pending')",
-                (self.rid,),
-            )
+            # Reissue only this delivery. A lost reply cannot cancel unrelated jobs.
             job = self.queue(op, run["revision"] + 1)
+            db.execute(
+                """UPDATE jobs SET status='cancelled',lease_until=NULL
+                   WHERE run=? AND iteration=? AND input_doc=? AND owner=? AND id<>?
+                   AND status IN ('leased','queued','retry_pending')""",
+                (self.rid, self.iid, base["id"], ROLES[op], job),
+            )
             lease = self.ledger.claim_job(
                 db, self.rid, job, ROLES[op], seconds=self.config.limits.lease_seconds
             )
@@ -288,7 +279,8 @@ class Workspace(RunContext):
                 "clarification does not match the assigned design or job"
             )
         ref = self.put("question", self.iid, question, "engineer")
-        self.queue("clarification.answer", channel.revision + 1)
+        # Persist the delivery with the question. Its lease takes the next revision.
+        self.queue("clarification.answer", channel.revision + 2)
         self.move("AWAITING_CLARIFICATION", reason="destination decision required")
         return ref
 
@@ -298,6 +290,7 @@ class Workspace(RunContext):
             or self.run["status"] != "RUNNING"
         ):
             raise ConflictError("no active clarification")
+        penny.verify_base(self.root, self.iteration["base_commit"])
         question = self.read("question", self.iid)
         answer = Decision.model_validate(document, strict=True)
         if key != question["key"] or answer.destination not in question["alternatives"]:
@@ -316,11 +309,20 @@ class Workspace(RunContext):
             checks=[spec.check],
         )
         ref = self.put("resolution", self.iid, resolution, actor)
+        self.db.execute(
+            """UPDATE messages SET ack=? WHERE job IN
+               (SELECT id FROM jobs WHERE run=? AND input_doc=?) AND ack IS NULL""",
+            (self.ledger.now(), self.rid, resolution.request_ref),
+        )
         self.move("IMPLEMENTING", reason="decision and updated spec saved")
         return ref
 
     def submit(self, channel, request, request_id):
-        if request.op != channel.op:
+        if (
+            type(request.version) is not int
+            or request.version != 1
+            or request.op != channel.op
+        ):
             raise ConflictError("operation differs from work order")
 
         def apply(db, run):
@@ -508,10 +510,6 @@ class Workspace(RunContext):
             if cmd == "answer":
                 ref = self.resolve(data["question"], data["file"], "human")
                 # The operator supplied the answer, superseding any designer lease.
-                db.execute(
-                    "UPDATE messages SET ack=? WHERE job IN (SELECT id FROM jobs WHERE run=? AND input_doc=?) AND ack IS NULL",
-                    (self.ledger.now(), self.rid, self.doc("question")["id"]),
-                )
                 db.execute(
                     "UPDATE jobs SET status='cancelled',lease_until=NULL WHERE run=? AND input_doc=? AND status IN ('queued','leased','retry_pending')",
                     (self.rid, self.doc("question")["id"]),

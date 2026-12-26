@@ -84,7 +84,10 @@ def dispatch(args, ledger, pid):
         if cached:
             if cached["fingerprint"] != digest:
                 raise ConflictError("request ID already belongs to different inputs")
-            return json.loads(cached["response"]), cached["code"]
+            response = json.loads(cached["response"])
+            # Restore may have moved the private project to a new directory.
+            response["artifact_paths"] = {"repository": str(ledger.root / "repository")}
+            return response, cached["code"]
         if cmd == "start":
             rid = workspace.create(ledger, pid, token, request, data)
         run = workspace.Workspace(ledger, rid, pid, token)
