@@ -1,4 +1,4 @@
-"""Manifest and position reconciliation for the Phase 1 Truecanvas adapter."""
+"""Manifest and position reconciliation for the Penny Truecanvas adapter."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator, model_validator
 
 from ..config import default_devices
-from ..models import Positive, Record
+from ..models import Positive, Record, Text
+from ..penny_frames import BY_FIXTURE, Preview
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,79}$")]
 Title = Annotated[str, Field(min_length=1, max_length=120)]
@@ -36,21 +37,34 @@ class Frame(Record):
     id: Key
     board: Key
     title: Title
-    screen: Literal["account.overview"]
-    state: Literal["signed-in"]
+    screen: Text
+    state: Text
     device: Literal["desktop", "mobile"]
     width: Positive
     height: Positive
     x: Position
     y: Position
-    component: Literal["AccountOverview"]
-    fixture_ref: Literal["account.signed-in"]
+    component: Literal["AccountOverview", "PennyFrame"]
+    fixture_ref: Text
+
+    @property
+    def preview(self) -> Preview:
+        return BY_FIXTURE[self.fixture_ref]
 
     @model_validator(mode="after")
     def viewport_matches_device(self) -> Frame:
         device = DEVICES[self.device]
         if (self.width, self.height) != (device.width, device.height):
             raise ValueError(f"frame {self.id} dimensions do not match {self.device}")
+        preview = BY_FIXTURE.get(self.fixture_ref)
+        if preview is None or (self.screen, self.state, self.component) != (
+            preview.screen,
+            preview.state,
+            preview.component,
+        ):
+            raise ValueError(
+                f"frame {self.id} has an unregistered screen, state or component"
+            )
         return self
 
 
@@ -135,24 +149,33 @@ def render_input_digest(manifest: CanvasManifest) -> str:
 def generate_canvas(manifest: CanvasManifest, board: str = "current") -> str:
     if not any(record.id == board for record in manifest.boards):
         raise ValueError(f"unknown board {board!r}")
-    lines = [
-        'import { Canvas, Frame } from "truecanvas";',
-        'import { OverviewFrame } from "../src/OverviewFrame";',
-        "",
-        "export default function DesignLoopCanvas() {",
-        "  return (",
-        "    <Canvas>",
-    ]
-    for frame in manifest.frames:
-        if frame.board != board:
-            continue
+    frames = [frame for frame in manifest.frames if frame.board == board]
+    lines = ['import { Canvas, Frame } from "truecanvas";']
+    if any(frame.component == "AccountOverview" for frame in frames):
+        lines.append('import { OverviewFrame } from "../src/OverviewFrame";')
+    if any(frame.component == "PennyFrame" for frame in frames):
+        lines.append('import { PennyFrame } from "../src/PennyFrame";')
+    lines.extend(
+        (
+            "",
+            "export default function DesignLoopCanvas() {",
+            "  return (",
+            "    <Canvas>",
+        )
+    )
+    for frame in frames:
+        content = (
+            "<OverviewFrame />"
+            if frame.component == "AccountOverview"
+            else f'<PennyFrame preview="{frame.preview.reference}" />'
+        )
         lines.extend(
             (
                 (
                     f'      <Frame name="{frame.id}" x={{{frame.x}}} y={{{frame.y}}} '
                     f"width={{{frame.width}}} height={{{frame.height}}}>"
                 ),
-                "        <OverviewFrame />",
+                f"        {content}",
                 "      </Frame>",
             )
         )

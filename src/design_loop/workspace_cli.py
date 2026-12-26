@@ -58,7 +58,11 @@ def dispatch(args, ledger, pid):
     rid = getattr(args, "run_id", None)
     if cmd in ("status", "inbox"):
         return workspace.Workspace(ledger, rid, pid).status(), 0
-    if cmd not in ("start", "pause", "resume", "cancel", "answer"):
+    if cmd == "verify":
+        from . import release
+
+        return release.verify(workspace.Workspace(ledger, rid, pid)), 0
+    if cmd not in ("start", "pause", "resume", "cancel", "answer", "build"):
         raise ValueError("unsupported workspace operation")
     if rid and (not args.request_id or args.expected_revision is None):
         raise ValueError(
@@ -74,6 +78,8 @@ def dispatch(args, ledger, pid):
             "question": args.question,
             "file": json.loads(Path(args.file).read_text()),
         }
+    elif cmd == "build":
+        data = {"repair_drill": args.repair_drill}
     elif cmd == "cancel":
         data = {"reason": args.reason}
     digest = sha256(json_data([cmd, rid, expected, data]).encode()).hexdigest()

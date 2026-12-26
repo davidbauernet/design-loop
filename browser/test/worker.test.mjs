@@ -64,6 +64,30 @@ test("both production builds satisfy the complete offline release gate roster", 
     assert.ok(report.accessibility_checks.every((check) => check.result === "pass"));
     const evidence = new Set(report.checks.flatMap((check) => check.evidence));
     for (const link of evidence) assert.ok((await stat(join(options.output_dir, link))).size > 0);
+    const behavior = JSON.parse(await readFile(join(options.output_dir, "functionality.json"), "utf8"));
+    for (const { checks } of behavior) {
+      assert.deepEqual(checks.find(({ key }) => key === "profile.overview.entry").details, {
+        path: "/account/personal?edit=1",
+        selected: version === 2 ? "Personal Details" : "Personal Information",
+        field: "Full name",
+      });
+      for (const section of ["personal", "professional", "preferences"]) {
+        const entry = checks.find(({ key }) => key === "profile." + section + ".entry");
+        assert.equal(entry.details.path, "/account/" + section + "?edit=1");
+        assert.equal(entry.details.returnedTo, "/account/" + section);
+        assert.equal(entry.details.focused, "edit-profile");
+        const tab = checks.find(({ key }) => key === "profile." + section + ".tab");
+        assert.equal(tab.details.editor.path, entry.details.path);
+      }
+      const failedSave = checks.find(({ key }) => key === "save.error").details;
+      assert.deepEqual(failedSave, { fixtureUnchanged: true, editRetained: true, focused: "save-error" });
+      const saved = checks.find(({ key }) => key === "profile.title.persisted").details;
+      assert.equal(saved.reloaded, true);
+      assert.equal(saved.title, "Product Designer");
+      assert.equal(saved.employerUnchanged, true);
+    }
+    const readiness = JSON.parse(await readFile(join(options.output_dir, "readiness.json"), "utf8"));
+    assert.equal(readiness.find(({ key }) => key === "fresh_fixture_reset").result, "pass");
   }
 });
 
@@ -123,12 +147,52 @@ test("QA routes missing design, missing approval, and broken behavior to their r
 
 test("an 8 px production regression blocks release and captures the measured displacement", async () => {
   const options = settings(1, "qa-displacement", "displacement");
+  // settings() selects the faulty production dist. The QA worker gets no fault override.
   const report = await runQa(browser, options);
-  assert.ok(report.open_blockers.includes("geometry"));
+  assert.deepEqual(report.open_blockers, ["geometry"]);
   assert.equal(report.repair_routes.find((route) => route.gate === "geometry").owner, "engineer");
   const evidence = JSON.parse(await readFile(join(options.output_dir, "geometry.json"), "utf8"));
-  const displacement = evidence.devices[0].find((screen) => screen.screen === "overview");
-  assert.equal(displacement.comparisons.find((item) => item.key === "edit-profile").delta.x, 8);
+  assert.equal(evidence.tolerance_css_px, 4);
+  const displaced = evidence.displacements.filter(
+    ({ screen, element }) => screen === "overview" && element === "edit-profile",
+  );
+  assert.deepEqual(displaced.map(({ device }) => device), ["desktop", "mobile"]);
+  for (const row of displaced) {
+    assert.deepEqual(row.delta, { x: 8, y: 0, width: 0, height: 0 });
+    assert.equal(row.actual.x - row.expected.x, 8);
+  }
+});
+
+test("bound QA requires explicit approved reference and fixture paths", async () => {
+  await assert.rejects(runQa(browser, {
+    ...settings(1, "unbound-reference"), binding: { run: "penny" },
+  }), /pinned design_dir and fixture_file/);
+});
+
+test("browser context checks the selected fixture digest before dispatch", async () => {
+  const fixture = {
+    name: "Quinn Hart", email: "quinn@example.invalid", title: "Writer",
+    employer: "Test Studio", notifications: false,
+  };
+  const bytes = JSON.stringify(fixture);
+  const fixtureFile = join(root, "pinned-account.json");
+  await writeFile(fixtureFile, bytes);
+  const options = {
+    ...settings(1, "pinned-account"),
+    fixture_file: fixtureFile,
+    binding: { fixture_digest: createHash("sha256").update(bytes).digest("hex") },
+    device: "desktop", trace: false,
+  };
+  const runtime = await createContext(browser, options);
+  try {
+    await runtime.open("/account/professional");
+    await runtime.page.getByText(fixture.employer, { exact: true }).waitFor();
+    assert.deepEqual(runtime.readFixture(), fixture);
+  } finally {
+    await runtime.close();
+  }
+  await writeFile(fixtureFile, JSON.stringify({ ...fixture, employer: "Changed after approval" }));
+  await assert.rejects(createContext(browser, options), /fixture digest differs/);
 });
 
 test("broken assets, wrong destination, lost return focus, and failed save each leave evidence", async () => {

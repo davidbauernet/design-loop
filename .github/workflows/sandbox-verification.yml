@@ -2,11 +2,13 @@ name: Sandbox verification
 
 on:
   push:
-    branches: [phase1-truecanvas, phase2-controller]
+    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile]
   pull_request:
     paths:
       - .github/workflows/sandbox-verification.yml
       - scripts/verify-sandbox.sh
+      - scripts/phase3.py
+      - scripts/penny-frame-smoke.mjs
       - src/design_loop/**
       - tests/**
       - prompts/**
@@ -63,7 +65,7 @@ jobs:
           PROFILE
           fi
 
-      - name: Verify isolation and the Penny canvas as the runner user
+      - name: Verify isolation, the Penny canvas and Edit Profile production gates
         shell: bash
         run: |
           mkdir -p test-results/phase1

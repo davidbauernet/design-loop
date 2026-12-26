@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFile, lstat, readFile, writeFile } from "node:fs/promises";
+import { lstat, readFile, writeFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import axe from "axe-core";
 import pixelmatch from "pixelmatch";
@@ -123,7 +124,8 @@ async function prepareScreen(runtime, screen) {
 
 async function geometry(page, keys) {
   const boxes = await Promise.all(keys.map(async (key) => {
-    const box = await page.locator('[data-geometry="' + key + '"]').boundingBox();
+    const element = page.locator('[data-geometry="' + key + '"]');
+    const box = (await element.count()) === 1 ? await element.boundingBox() : null;
     return [key, box ?? null];
   }));
   return Object.fromEntries(boxes);
@@ -255,7 +257,7 @@ async function auditScreen(page) {
   return results;
 }
 
-async function measureDevice(browser, options, device, designDir, manifest, approval, tolerances) {
+async function measureDevice(browser, options, device, designDir, manifest, approval, approvedImages, tolerances) {
   const dir = device;
   const runtime = await createContext(browser, {
     ...options, output_dir: privatePath(options.output_dir, dir), device, video: false, expectedFixtureErrors: true,
@@ -274,6 +276,8 @@ async function measureDevice(browser, options, device, designDir, manifest, appr
         measured.visual.push({ screen: screen.id, screenshot: dir + "/" + failureImage, result: "unavailable" });
         continue;
       }
+      // The legacy fault fixture may inject this here. Workspace QA passes no
+      // browser fault switch and measures the actual production CSS.
       if (options.fault === "displacement" && screen.id === "overview") {
         await page.locator("#edit-profile").evaluate((element) => { element.style.transform = "translateX(8px)"; });
       }
@@ -305,11 +309,14 @@ async function measureDevice(browser, options, device, designDir, manifest, appr
             throw new Error("Invalid design reference image name");
           }
           const source = privatePath(designDir, design.image);
-          if (!(await lstat(source)).isFile()) throw new Error("Design reference image must be a regular file");
-          const paperName = screen.id + "-reference.png";
-          await copyFile(source, privatePath(output, paperName));
-          comparison.reference = dir + "/" + paperName;
-          const expected = PNG.sync.read(await readFile(source));
+          const referenceName = screen.id + "-reference.png";
+          const referenceBytes = await readRegular(source);
+          if (approval.approved && sha256(referenceBytes) !== approvedImages[design.image]) {
+            throw new Error("Reference image changed after approval verification");
+          }
+          await writeFile(privatePath(output, referenceName), referenceBytes);
+          comparison.reference = dir + "/" + referenceName;
+          const expected = PNG.sync.read(referenceBytes);
           const actual = PNG.sync.read(await readFile(privatePath(output, image)));
           const { diff, mask, ...metrics } = compareImages(expected, actual, design.masks ?? [], tolerances.threshold);
           const diffName = screen.id + "-diff.png";
@@ -352,8 +359,8 @@ export async function verifyBehavior(browser, options, device) {
   const checks = [];
   async function check(key, predicate) {
     try {
-      await predicate();
-      checks.push({ key, result: "pass" });
+      const details = await predicate();
+      checks.push({ key, result: "pass", ...(details === undefined ? {} : { details }) });
     } catch (error) {
       checks.push({ key, result: "fail", reason: error.message.split("\n")[0] });
     }
@@ -361,11 +368,30 @@ export async function verifyBehavior(browser, options, device) {
   const edit = () => page.getByRole("link", { name: "Edit Profile", exact: true });
   const saveButton = () => page.getByRole("button", { name: "Save changes" });
   const title = () => page.getByRole("textbox", { name: "Job title" });
+  const employer = () => page.getByRole("textbox", { name: "Employer" });
   const account = () => page.getByRole("link", { name: "Account", exact: true });
   const back = () => page.getByRole("link", { name: /Back to profile/ });
   async function pathIs(path) {
     await page.waitForURL(origin + path);
     assert.equal(page.url(), origin + path);
+  }
+  const tabs = () => page.getByRole("navigation", { name: "Profile sections" });
+  const currentTab = () => tabs().locator('[aria-current="page"]');
+  const hasFocus = (element) => element.evaluate((target) => target === document.activeElement);
+  const labels = sectionLabels(options.version);
+  async function editorIs(section) {
+    const path = routeFor(section, true);
+    await pathIs(path);
+    const fieldName = {
+      personal: "Full name",
+      professional: "Job title",
+      preferences: "Email me about my budget",
+    }[section];
+    await page.getByRole(section === "preferences" ? "checkbox" : "textbox", { name: fieldName }).waitFor();
+    assert.deepEqual(await tabs().getByRole("link").allTextContents(), labels);
+    const selected = labels[sectionPaths.indexOf(section)];
+    assert.deepEqual(await currentTab().allTextContents(), [selected], "Expected one current editor tab");
+    return { path, selected, field: fieldName };
   }
 
   try {
@@ -396,23 +422,27 @@ export async function verifyBehavior(browser, options, device) {
         });
       }
       await edit().click();
-      await pathIs(routeFor("personal", true));
-      await page.getByRole("textbox", { name: "Full name" }).waitFor();
+      const entry = await editorIs("personal");
       await back().click();
       await pathIs("/account");
       if (options.fault === "missing_focus") await edit().evaluate((element) => element.blur());
       await check("profile.return.focus", async () => {
-        assert.equal(await edit().evaluate((element) => element === document.activeElement), true, "Back did not restore focus");
+        assert.equal(await hasFocus(edit()), true, "Back did not restore focus");
+        return { path: "/account", focused: "edit-profile" };
       });
+      return entry;
     });
     for (const [index, section] of sectionPaths.entries()) {
       await check("profile." + section + ".entry", async () => {
-        await runtime.open(routeFor(section));
+        await runtime.open("/account");
+        await page.locator('[data-geometry="section-' + section + '"]').click();
+        await pathIs(routeFor(section));
         await edit().click();
-        await pathIs(routeFor(section, true));
+        const entry = await editorIs(section);
         await back().click();
         await pathIs(routeFor(section));
-        assert.equal(await edit().evaluate((element) => element === document.activeElement), true, "Back did not restore the section entry focus");
+        assert.equal(await hasFocus(edit()), true, "Back did not restore the section entry focus");
+        return { ...entry, returnedTo: routeFor(section), focused: "edit-profile" };
       });
       await check("profile." + section + ".tab", async () => {
         const other = sectionPaths[(index + 1) % sectionPaths.length];
@@ -421,22 +451,31 @@ export async function verifyBehavior(browser, options, device) {
         await tab.click();
         await pathIs(routeFor(section));
         assert.equal(await tab.getAttribute("aria-current"), "page");
-        assert.equal(await page.locator("main").evaluate((main) => main === document.activeElement), true);
+        assert.equal(await hasFocus(page.locator("main")), true);
+        await runtime.open(routeFor(other, true));
+        await tab.click();
+        const editor = await editorIs(section);
+        assert.equal(await hasFocus(page.locator("main")), true);
+        return { readPath: routeFor(section), editor };
       });
       await check("profile." + section + ".back", async () => {
         await runtime.open(routeFor(section));
         await page.getByRole("link", { name: /Back to overview/ }).click();
         await pathIs("/account");
+        assert.equal(await hasFocus(page.locator("main")), true);
+        return { path: "/account", focused: "main" };
       });
     }
     await check("profile.navigation.history", async () => {
       await runtime.open("/account");
       await edit().click();
-      await pathIs(routeFor("personal", true));
+      await editorIs("personal");
       await page.getByRole("link", { name: /Professional Information|Job & Employer/ }).click();
-      await pathIs(routeFor("professional", true));
+      await editorIs("professional");
       await page.goBack();
-      await pathIs(routeFor("personal", true));
+      const returned = await editorIs("personal");
+      assert.equal(await hasFocus(page.locator("main")), true);
+      return returned;
     });
     await check("profile.loading", async () => {
       const screen = requiredScreens(options.version).find((item) => item.id === "loading");
@@ -486,27 +525,30 @@ export async function verifyBehavior(browser, options, device) {
       await saveButton().click();
       await check("save.error", async () => {
         await page.getByRole("alert").getByText(/We couldn’t save/).waitFor();
+        assert.equal(await hasFocus(page.getByRole("alert")), true);
         assert.equal(await title().inputValue(), "Product Designer");
         assert.deepEqual(runtime.readFixture(), startingFixture);
         await runtime.capture("failed-save.png");
+        return { fixtureUnchanged: true, editRetained: true, focused: "save-error" };
       });
       await saveButton().click();
       await check("save.success", async () => {
         await page.getByText("Changes saved.").waitFor();
-        assert.equal(runtime.readFixture().title, "Product Designer");
-        assert.equal(runtime.readFixture().employer, startingFixture.employer);
+        assert.deepEqual(runtime.readFixture(), { ...startingFixture, title: "Product Designer" });
         await runtime.capture("saved.png");
+        return { title: runtime.readFixture().title, employerUnchanged: true };
       });
       assert.equal(checks.find((row) => row.key === "save.error").result, "pass", "Save did not preserve the failed edit");
       assert.equal(checks.find((row) => row.key === "save.success").result, "pass", "Save retry did not succeed");
     });
     await check("profile.title.persisted", async () => {
       await page.reload();
-      await title().waitFor();
+      const entry = await editorIs("professional");
       assert.equal(await title().inputValue(), "Product Designer");
-      assert.equal(runtime.readFixture().title, "Product Designer");
-      assert.equal(runtime.readFixture().employer, startingFixture.employer);
+      assert.equal(await employer().inputValue(), startingFixture.employer);
+      assert.deepEqual(runtime.readFixture(), { ...startingFixture, title: "Product Designer" });
       await runtime.capture("persisted.png");
+      return { ...entry, reloaded: true, title: runtime.readFixture().title, employerUnchanged: true };
     });
   } finally {
     await runtime.close();
@@ -519,6 +561,7 @@ async function verifyReadiness(browser, options) {
     ...options, device: "desktop", output_dir: privatePath(options.output_dir, "isolation-a"), video: true,
   });
   let other;
+  let reset;
   const checks = [];
   async function check(key, operation) {
     try {
@@ -533,7 +576,8 @@ async function verifyReadiness(browser, options) {
       ...main.startingFixture, name: "Robin Test", email: "mock-account-b@example.invalid", title: "Independent test account",
     });
     other = await createContext(browser, {
-      ...options, fixture_file: privatePath(options.output_dir, secondFixture), fault: undefined, device: "desktop", output_dir: privatePath(options.output_dir, "isolation-b"), video: false,
+      ...options, binding: undefined, fixture_file: privatePath(options.output_dir, secondFixture),
+      fault: undefined, device: "desktop", output_dir: privatePath(options.output_dir, "isolation-b"), video: false,
     });
     await check("two_session_isolation", async () => {
       await main.open(routeFor("professional", true));
@@ -561,12 +605,26 @@ async function verifyReadiness(browser, options) {
       assert.equal(main.readFixture().title, "private A canary");
       await other.capture("isolated.png");
     });
+    await check("fresh_fixture_reset", async () => {
+      reset = await createContext(browser, {
+        ...options, device: "desktop", output_dir: privatePath(options.output_dir, "isolation-reset"),
+        trace: false, video: false,
+      });
+      await reset.open(routeFor("professional", true));
+      assert.equal(
+        await reset.page.getByRole("textbox", { name: "Job title" }).inputValue(),
+        main.startingFixture.title,
+      );
+      assert.deepEqual(reset.readFixture(), main.startingFixture);
+      assert.equal(await reset.page.evaluate(() => localStorage.getItem("isolation")), null);
+      await reset.capture("reset.png");
+    });
     await check("outbound_network_block", async () => {
       await assert.rejects(main.page.goto("https://example.invalid/"));
       assert.ok(main.diagnostics.denied > 0, "Network guard did not intercept the request");
     });
   } finally {
-    await Promise.all([main.close(), other?.close()]);
+    await Promise.all([main.close(), other?.close(), reset?.close()]);
   }
   await check("recording_smoke_test", async () => {
     const recordings = ["isolation-a/trace.zip", "isolation-a/video.webm", "isolation-b/isolated.png"];
@@ -581,7 +639,7 @@ function gate(key, result, evidence, reason) {
 }
 
 function resultFor(items) {
-  return items.includes("fail") ? "fail" : items.includes("unavailable") ? "unavailable" : "pass";
+  return items.includes("fail") ? "fail" : !items.length || items.includes("unavailable") ? "unavailable" : "pass";
 }
 
 const interactionRows = [
@@ -642,10 +700,15 @@ function checkSpecification(options, behavior) {
 
 const sha256 = (content) => createHash("sha256").update(content).digest("hex");
 
+async function readRegular(path) {
+  if (!(await lstat(path)).isFile()) throw new Error("Reference must be a regular file");
+  return readFile(path);
+}
+
 export async function referenceApproval(designDir, manifest, manifestBytes) {
   const blocked = (reason) => ({ approved: false, reason });
   if (!manifest) return blocked("reference manifest is unavailable");
-  const approval = await readFile(privatePath(designDir, "approval.json"), "utf8").then(JSON.parse).catch(() => null);
+  const approval = await readRegular(privatePath(designDir, "approval.json")).then(JSON.parse).catch(() => null);
   if (!approval || approval.decision !== "approved" || typeof approval.reviewer !== "string" ||
       !approval.reviewer.trim() || !["synthetic", "paper"].includes(approval.kind) ||
       (manifest.fixture === "penny-offline-rendered-reference") !== (approval.kind === "synthetic")) {
@@ -667,7 +730,7 @@ export async function referenceApproval(designDir, manifest, manifestBytes) {
       return blocked("approved image digest differs from the reference: " + name);
     }
   }
-  return { approved: true, reviewer: approval.reviewer, kind: approval.kind, manifest_sha256: digest };
+  return { approved: true, reviewer: approval.reviewer, kind: approval.kind, manifest_sha256: digest, images: approval.images };
 }
 
 function missingReferences(manifest, screens) {
@@ -705,10 +768,15 @@ export function repairRoutes(checks, { missing, specification, approval, constra
 
 export async function runQa(browser, options) {
   if (![1, 2, 3].includes(options.version)) throw new Error("Unknown reference version");
+  if (options.binding && ![options.design_dir, options.fixture_file].every(
+    (path) => typeof path === "string" && isAbsolute(path)
+  )) {
+    throw new Error("Bound QA requires pinned design_dir and fixture_file paths");
+  }
   const output = await prepareOutput(options.output_dir);
   if (options.binding) await save(output, "qa-binding.json", options.binding);
   const designDir = options.design_dir ?? fileURLToPath(new URL("../templates/react/reference/v" + options.version, import.meta.url));
-  const manifestBytes = await readFile(privatePath(designDir, "manifest.json")).catch(() => null);
+  const manifestBytes = await readRegular(privatePath(designDir, "manifest.json")).catch(() => null);
   let manifest = null;
   try {
     if (manifestBytes) manifest = JSON.parse(manifestBytes);
@@ -727,13 +795,16 @@ export async function runQa(browser, options) {
       ![tolerances.pixels, tolerances.threshold].every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
     throw new Error("Invalid comparison tolerances");
   }
-  const approval = await referenceApproval(designDir, manifest, manifestBytes);
-  const missing = missingReferences(manifest, requiredScreens(options.version));
+  const { images: approvedImages, ...approval } = await referenceApproval(designDir, manifest, manifestBytes);
+  const screens = requiredScreens(options.version);
+  const missing = missingReferences(manifest, screens);
   const constraints = options.blocking_product_constraints ?? [];
   if (!Array.isArray(constraints)) throw new Error("Product constraints must be a list");
   const settings = { ...options, output_dir: output };
   const deviceNames = Object.keys(devices);
-  const measurements = await Promise.all(deviceNames.map((device) => measureDevice(browser, settings, device, designDir, manifest, approval, tolerances)));
+  const measurements = await Promise.all(deviceNames.map((device) => measureDevice(
+    browser, settings, device, designDir, manifest, approval, approvedImages, tolerances,
+  )));
   const behavior = await Promise.all(deviceNames.map((device) => verifyBehavior(browser, settings, device)));
   const readiness = await verifyReadiness(browser, { ...settings, fault: undefined });
   const specification = checkSpecification(settings, behavior);
@@ -741,7 +812,15 @@ export async function runQa(browser, options) {
     devices: measurements.map((item) => item.coverage), specification, missing_design: missing,
     blocking_product_constraints: constraints,
   });
-  const geometryFile = await save(output, "geometry.json", { tolerance_css_px: tolerances.geometry, devices: measurements.map((item) => item.geometry) });
+  const displacements = measurements.flatMap(({ geometry }, index) => geometry.flatMap(
+    ({ screen, comparisons }) => comparisons.filter(({ result }) => result === "fail").map(
+      ({ key, ...measurement }) => ({ device: deviceNames[index], screen, element: key, ...measurement }),
+    ),
+  ));
+  const geometryFile = await save(output, "geometry.json", {
+    tolerance_css_px: tolerances.geometry, device_order: deviceNames,
+    devices: measurements.map((item) => item.geometry), displacements,
+  });
   const visual = await save(output, "visual.json", {
     threshold: tolerances.threshold,
     fraction_limit: tolerances.pixels,
@@ -764,7 +843,8 @@ export async function runQa(browser, options) {
   const scoped = (result) => result ? "pass" : "fail";
   const unresolvedRules = reports.flatMap((report) => report.incomplete).filter((rule) => rule.id !== "color-contrast");
   const contrast = reports.flatMap((report) => report.contrastReview).map((review) => review.result);
-  const axeResult = violations.length ? "fail" : unresolvedRules.length ? "unavailable" : "pass";
+  const axeResult = violations.length ? "fail" :
+    unresolvedRules.length || reports.length !== deviceNames.length * screens.length ? "unavailable" : "pass";
   const accessibilityChecks = [
     gate("axe", axeResult, [accessibility], "WCAG A/AA rules across required screen and device pairs"),
     gate("keyboard", scoped(behaviorPass("profile.keyboard")), [functionality], "Keyboard navigation, validation and form activation"),
@@ -779,12 +859,18 @@ export async function runQa(browser, options) {
       [coverage], "Approved routes, states, interaction bindings and copy"),
     gate("geometry", resultFor(measurements.flatMap((item) => item.geometry.flatMap((screen) => screen.comparisons.map((box) => box.result)))), [geometryFile], "Per-axis bounding boxes across required devices"),
     gate("visual_comparison", resultFor(measurements.flatMap((item) => item.visual.map((screen) => screen.result))), [visual], "Per-viewport comparison with approved synthetic design references and declared masks"),
-    gate("runtime", scoped(measurements.every((item) => !item.diagnostics.brokenAssets && !item.diagnostics.unexpectedConsole &&
-      !item.diagnostics.pageErrors && item.runtime.every((screen) => !screen.horizontal_overflow))), [runtime], "Asset requests, console and horizontal overflow"),
+    gate("runtime", resultFor(measurements.map((item) => (
+      item.diagnostics.brokenAssets || item.diagnostics.unexpectedConsole || item.diagnostics.pageErrors ||
+        item.runtime.some((screen) => screen.horizontal_overflow) ? "fail" :
+        item.runtime.length !== screens.length ? "unavailable" : "pass"
+    ))), [runtime], "Asset requests, console and horizontal overflow"),
     gate("functionality", resultFor([...behaviorChecks.map((check) => check.result),
       ...interactionRows.map(([key]) => behaviorPass(key) ? "pass" : "fail")]), [functionality, ...behavior.map((item) => item.trace)], "Resolved entry paths, browser Back, validation, recovery and persisted title"),
     gate("accessibility", resultFor(accessibilityChecks.map((check) => check.result)), [accessibility, functionality], "Automated accessibility checks and scoped keyboard, focus, name, target and contrast checks"),
-    gate("readiness", resultFor(readiness.map((check) => check.result)), [readinessFile, "isolation-a/trace.zip", "isolation-a/video.webm"], "Fixture isolation, network denial and recordings"),
+    gate("readiness", resultFor(readiness.map((check) => check.result)), [
+      readinessFile, "isolation-a/trace.zip", "isolation-a/video.webm",
+      ...(readiness.some((check) => check.key === "fresh_fixture_reset" && check.result === "pass") ? ["isolation-reset/reset.png"] : []),
+    ], "Fixture isolation and reset, network denial and recordings"),
   ];
   return {
     checks,

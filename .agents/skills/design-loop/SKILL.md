@@ -1,6 +1,6 @@
 ---
 name: design-loop
-description: Run the local Penny workspace pilot, inspect a design clarification and resume through the approved implementation handoff.
+description: Run the local Penny workspace pilot, inspect a design clarification and verify a production build against its approved handoff.
 ---
 
 Work from the repository root after installing the locked dependencies in the operator guide. Use the controller CLI for durable changes. Read a run's status and inbox before acting.
@@ -35,7 +35,18 @@ The operator answer supplies the approved `destination` and `rationale`. The con
 design-loop answer RUN_ID CLR-001 --file examples/profile/workspace-answer.json --expected-revision N --request-id UUID --json
 ```
 
-The Phase 2 workspace run stops at the implementation handoff after the answer. Report that checkpoint and any open work. A synthetic fixture decision provides no evidence of implementation, QA, study results or human approval.
+The answer ends at the implementation handoff. Confirm the destination matches the approved references before proceeding. The Penny exercise requires Personal Information from the overview and the current tab from each section.
+
+## Build and verify
+
+Read the current revision and use a fresh request ID. Add `--repair-drill` to the build only for an explicit exercise of the 8 pixel regression and its repair.
+
+```bash
+design-loop build RUN_ID --expected-revision N --request-id UUID --json
+design-loop verify RUN_ID --json
+```
+
+Report the verified commit, gate outcomes and evidence paths for each attempt. If blocked, inspect the reason and latest QA before resuming. Treat `TESTING` as readiness for a study. Keep synthetic approvals distinct from human decisions and study results.
 
 ## Recover or stop
 

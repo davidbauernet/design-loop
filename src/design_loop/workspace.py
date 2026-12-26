@@ -11,10 +11,10 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import contracts, job_cli
+from . import contracts, job_cli, penny_design, release, workspace_qa
 from .adapters import agents, authoring, build
 from .adapters import penny_workspace as penny
-from .canvas import CanvasManifest, layout_digest, render_input_digest
+from .canvas import CanvasManifest, layout_digest
 from .controller import RunContext
 from .job_cli import Decision, Handoff
 from .models import Record
@@ -102,23 +102,16 @@ def create(ledger, pid, token, request, inputs):
         raise ConflictError(
             f"branch already has run {existing['id']}. Inspect its status or use --branch"
         )
-    commit = penny.pin(ledger.root)
+    commit = penny.pin(ledger.root, expanded=True)
     return ledger.mutate(**identity, token=token, apply=initialize)["run_id"]
 
 
+def _overview(specs):
+    return next(spec for spec in specs if spec.check == "profile.overview.entry")
+
+
 def scripted_spec():
-    return contracts.InteractionSpec(
-        screen="account.overview",
-        element="edit-profile",
-        state="signed-in",
-        trigger="activate",
-        preconditions=["signed-in"],
-        action="Open Edit Profile",
-        destination=None,
-        feedback="Show the selected tab",
-        return_behavior="Return to overview",
-        check="profile.overview.entry",
-    )
+    return _overview(penny_design.interactions())
 
 
 class Workspace(RunContext):
@@ -141,13 +134,18 @@ class Workspace(RunContext):
             commit=self.iteration["base_commit"],
             canvas_ref=canvas["id"],
             layout_digest=layout_digest(manifest),
-            design_digest=render_input_digest(manifest),
+            design_digest=release.design_digest(
+                self.root, self.iteration["base_commit"], manifest
+            ),
             inventory_ref=self.doc("inventory")["id"],
             element_map_ref=self.doc("element_map")["id"],
             references_by_frame=self.read("references", self.iid),
             approval_ref=self.doc("approval")["id"],
         )
-        self.put("spec", self.iid, spec, "designer")
+        specs = penny_design.interactions()
+        if spec != _overview(specs):
+            raise ConflictError("only the registered fixture behavior is authorized")
+        self.put("spec", self.iid, {"interactions": specs}, "designer")
         return self.put("design", self.iid, design)
 
     def prepare(self):
@@ -264,6 +262,17 @@ class Workspace(RunContext):
             raise LeaseError("expired job or changed base")
         penny.verify_base(self.root, self.iteration["base_commit"])
 
+    def overview(self):
+        body = self.read("spec", self.iid)
+        if "interactions" not in body:
+            return contracts.InteractionSpec.model_validate(body)
+        return _overview(
+            [
+                contracts.InteractionSpec.model_validate(row)
+                for row in body["interactions"]
+            ]
+        )
+
     def question(self, channel, document):
         question = contracts.ClarificationRequest.model_validate(document, strict=True)
         if (
@@ -273,7 +282,7 @@ class Workspace(RunContext):
             or not question.blocking
             or tuple(question.alternatives) != DESTINATIONS
             or question.frame_id not in self.read("references", self.iid)
-            or question.element != self.read("spec", self.iid)["element"]
+            or question.element != self.overview().element
         ):
             raise ConflictError(
                 "clarification does not match the assigned design or job"
@@ -295,10 +304,17 @@ class Workspace(RunContext):
         answer = Decision.model_validate(document, strict=True)
         if key != question["key"] or answer.destination not in question["alternatives"]:
             raise ConflictError("wrong clarification or unsupported destination")
-        spec = contracts.InteractionSpec.model_validate(
-            self.read("spec", self.iid) | {"destination": answer.destination}
-        )
-        spec_id = self.put("spec", self.iid, spec, actor)
+        if "interactions" in self.read("spec", self.iid):
+            specs = penny_design.interactions(overview_destination=answer.destination)
+            revised = {"interactions": specs}
+            affected = list(workspace_qa.ENTRY_CHECKS)
+        else:
+            # Earlier handoffs remain readable without inventing approval for missing frames.
+            revised = self.overview().model_copy(
+                update={"destination": answer.destination}
+            )
+            affected = [revised.check]
+        spec_id = self.put("spec", self.iid, revised, actor)
         resolution = contracts.ClarificationResolution(
             request_ref=self.doc("question")["id"],
             decision=answer.destination,
@@ -306,7 +322,7 @@ class Workspace(RunContext):
             decided_by=actor,
             spec_ref=spec_id,
             changed_screens=[],
-            checks=[spec.check],
+            checks=affected,
         )
         ref = self.put("resolution", self.iid, resolution, actor)
         self.db.execute(
@@ -330,10 +346,6 @@ class Workspace(RunContext):
             document = request.args["document"]
             if channel.op == "design.submit":
                 spec = contracts.InteractionSpec.model_validate(document, strict=True)
-                if spec != scripted_spec():
-                    raise ConflictError(
-                        "only the registered fixture behavior is authorized"
-                    )
                 output = self.pin_design(spec)
                 self.move("IMPLEMENTING", reason="design and interaction inputs pinned")
             elif channel.op == "clarification.ask":
@@ -375,10 +387,10 @@ class Workspace(RunContext):
             design_ref=self.doc("design")["id"],
             spec_ref=self.doc("spec")["id"],
             resolution_ref=self.doc("resolution")["id"],
-            check=self.read("spec", self.iid)["check"],
+            check=self.overview().check,
         )
 
-    def execute(self, channel):
+    def execute(self, channel, *, designer_answer: Decision | None = None):
         """Execute a fixed worker script. No human-supplied string is shell code."""
 
         if agents.revisions(version=3) != self.read("prompts", "initial"):
@@ -391,18 +403,22 @@ class Workspace(RunContext):
                 design_ref=channel.base,
                 frame_id="overview-desktop",
                 element="edit-profile",
-                question="Which tab should Edit Profile open from the account overview?",
-                ambiguity="The overview has no selected section.",
+                question="Which tab should Edit Profile open from the overview, and should a section keep its own tab?",
+                ambiguity="The overview has no selected section. Both options preserve the current tab when editing from a section.",
                 alternatives=list(DESTINATIONS),
                 blocking=True,
                 blocked_jobs=[channel.job],
             )
         elif channel.op == "prototype.submit":
             document = self.handoff()
+        elif channel.op == "clarification.answer" and designer_answer is not None:
+            document = designer_answer
         else:
             raise ConflictError("a decision requires an explicit answer")
         packet = {"role": channel.role, "canvas": self.read("canvas", self.iid)}
         argv = [*channel.op.split("."), "--file", "request.json"]
+        if channel.op == "clarification.answer":
+            argv.insert(2, QUESTION)
         with TemporaryDirectory() as folder:
             inputs = Path(folder)
             (inputs / "request.json").write_text(json_data(document))
@@ -446,7 +462,13 @@ class Workspace(RunContext):
                 )
             elif phase == "PREPARING_WORKSPACE":
                 self.prepare()
-            elif phase == "AWAITING_CLARIFICATION" or self.read("handoff", self.iid):
+            elif phase == "VERIFYING":
+                release.check_candidate(self)
+            elif phase == "IMPLEMENTING" and self.read("release_plan", self.iid):
+                release.compile_candidate(self)
+            elif phase in ("AWAITING_CLARIFICATION", "TESTING") or self.read(
+                "handoff", self.iid
+            ):
                 break
             elif phase in ("DESIGNING", "IMPLEMENTING"):
                 channel = self.claim()
@@ -484,7 +506,20 @@ class Workspace(RunContext):
                 actions.append("answer")
         elif active and not self.read("handoff", self.iid):
             actions.append("resume")
+        plan = self.read("release_plan", self.iid)
+        if (
+            active
+            and self.read("handoff", self.iid)
+            and "interactions" in self.read("spec", self.iid)
+            and run["phase"] in ("IMPLEMENTING", "VERIFYING")
+        ):
+            actions.append("resume" if plan else "build")
+        receipt = self.read("qa_receipt", self.iid)
+        released = self.read("release", self.iid)
         return {
+            "release": released,
+            "repair": self.read("repair", self.iid),
+            "latest_qa": receipt["summary"] if receipt and not released else None,
             "run_id": self.rid,
             "revision": run["revision"],
             "phase": run["phase"],
@@ -507,6 +542,8 @@ class Workspace(RunContext):
                 return {}
             if cmd not in self.status()["next_actions"]:
                 raise ConflictError("operation unavailable at this checkpoint")
+            if cmd == "build":
+                return release.begin(self, data["repair_drill"])
             if cmd == "answer":
                 ref = self.resolve(data["question"], data["file"], "human")
                 # The operator supplied the answer, superseding any designer lease.

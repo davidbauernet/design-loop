@@ -1,6 +1,6 @@
 # Design loop
 
-Start with the [Phase 2 workspace controller](#phase-2-workspace-controller) for the Truecanvas handoff in [the master plan](MASTER_PLAN.md). The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
+Run the [Phase 3 Edit Profile exercise](#phase-3-edit-profile) to take the Truecanvas handoff through production QA, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
 
 **Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
 
@@ -20,6 +20,29 @@ design-loop doctor --offline
 ```
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker prefers Playwright's locked browser. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
+
+## Phase 3 Edit Profile
+
+After installation, run the complete offline exercise from the repository root. Each invocation creates a private Penny project under the configured projects directory. Set `DESIGN_LOOP_PROJECTS` to choose a different parent.
+
+```sh
+python scripts/phase3.py
+```
+
+1. The controller pins the [Edit Profile canvas](examples/profile/design/edit-profile.canvas.json), 14 states at each of two viewports, and checks the independent reference screenshots against the fixture approval. The engineer raises CLR-001. The exercise pauses and resumes before the scripted designer replies. Edit Profile opens Personal Information from the overview and keeps the current tab when opened from a section.
+2. After the engineer acknowledges the revised interaction spec, the exercise compiles a production candidate with an intentional 8 CSS pixel shift. Chromium measures it against the 4 pixel tolerance on both devices. The controller saves the failed evidence and routes the defect to engineering.
+3. A separate build removes the shift. Chromium repeats all seven gates with the same approved inputs and fresh mock accounts. The controller verifies both attempts and prints JSON with the run ID, commits, digests, measured offsets and project-relative evidence paths. `TESTING` marks readiness for a study. All decisions and approvals in this exercise are synthetic.
+
+For an interactive run, follow the [handoff instructions](#phase-2-workspace-controller) through the sample answer, then use the new revision and a fresh UUID.
+
+```sh
+design-loop build RUN_ID --expected-revision N --request-id UUID --json
+design-loop verify RUN_ID --json
+```
+
+The default build uses the clean implementation. To reproduce the failure, add `--repair-drill` to the initial build request. Only the known geometry failure qualifies for scripted repair. Use a fresh run for the expanded fixture if the existing handoff predates its additional references. Verification rechecks the stored files, Git revisions and QA measurements without rebuilding. Inspect each attempt's `qa_path` for raw measurements, screenshots, diffs, traces and video, and `bundle_path` for the compiled app.
+
+Use `python scripts/phase3.py --sandbox-jobs` on a [provisioned host](#phase-1-proofs) to require isolated role shells. The unprivileged controller builds the trusted, pinned Penny source and runs browser QA outside those shells. General untrusted code execution remains disabled.
 
 ## Phase 2 workspace controller
 
@@ -44,13 +67,13 @@ For this demonstration only, use the synthetic resolution below. Replace `N` wit
 design-loop answer RUN_ID CLR-001 --file examples/profile/workspace-answer.json --expected-revision N --request-id UUID --json
 ```
 
-The controller saves the answer and new interaction specification in one transaction. The engineer returns a handoff tied to the specific design, resolution and spec. Exit 0 with a handoff ends this demonstration in `IMPLEMENTING`. Building the product and verifying the affected interactions belong to Phase 3. The sample answer carries no authority on real projects.
+The controller saves the answer and new interaction specification in one transaction. The engineer returns a handoff tied to the specific design, resolution and spec. Exit 0 with a handoff ends this demonstration in `IMPLEMENTING`. Continue with the [Phase 3 build and verification commands](#phase-3-edit-profile). The sample answer carries no authority on real projects.
 
 ### Execution and recovery
 
 - Add `--sandbox-jobs` to the start command on a host with the [Phase 1 prerequisites](#phase-1-proofs). This runs the fixed job commands inside isolated shells. Missing containment blocks the run with exit 5. The response includes the run ID and reason. Restore the missing capability and use `resume` with the current revision and a new request ID. Without the flag, only the bundled trusted fixture runs locally. Both modes keep general untrusted dispatch disabled.
 - The job CLI reads its authorized canvas and emits one bounded proposal. Its role, lease, attempt, base and allowed operation come from controller state. The controller validates the document again and commits only the typed result. This flow uses `design.submit`, `clarification.ask`, an explicit answer, and `prototype.submit` for a handoff. The designer can stage layout proposals in the client. Phase 1 tests layout acceptance separately. There is no general file import or arbitrary code publication in the handoff.
-- `pause`, `resume`, `cancel` and `answer` require the current revision and a UUID. A busy writer holds the project lease. Read status again after it releases the lease. Use `--branch NAME` for a separate run on an unused branch. Use `design-loop schema --json` for the contract bundle.
+- `pause`, `resume`, `cancel`, `build` and `answer` require the current revision and a UUID. A busy writer holds the project lease. Read status again after it releases the lease. Use `--branch NAME` for a separate run on an unused branch. Use `design-loop schema --json` for the contract bundle.
 - On first open, schema migration 4 preserves previous histories and marks migrated runs read-only. Unfinished legacy runs become blocked, with their original phase and reason in history. Save a backup before upgrading. A migrated screenshot or a file copy supplies no evidence of a tested workspace build. The earlier pilot commands remain available for new compatibility runs.
 
 ## Phase 1 proofs
@@ -74,14 +97,14 @@ Run the default regression suites with `python -m pytest -q` and `npm --prefix b
 
 ```sh
 DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
-  tests/test_canvas.py tests/test_phase1.py tests/test_authoring.py tests/test_job_cli.py tests/test_workspace.py
+  tests/test_canvas.py tests/test_penny_canvas_browser.py tests/test_phase1.py tests/test_authoring.py tests/test_job_cli.py tests/test_workspace.py
 ```
 
 ### GitHub Actions verification
 
-[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas` and `phase2-controller` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
+[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller` and `phase3-edit-profile` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
 
-Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace handoff test results and service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
+Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the Phase 3 summary in `phase3.json` and the service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
 
 ## Try the pilot
 

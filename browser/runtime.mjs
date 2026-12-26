@@ -1,4 +1,5 @@
-import { access, mkdir, readFile, realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, resolve, relative, sep, extname } from "node:path";
 import { browserPath, encoderSource } from "./engine.mjs";
 
@@ -9,7 +10,8 @@ export const devices = {
   desktop: { width: 1440, height: 900, deviceScaleFactor: 1 },
   mobile: { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true },
 };
-const seed = JSON.parse(await readFile(new URL("../templates/react/reference/account.json", import.meta.url), "utf8"));
+const defaultFixture = new URL("../templates/react/reference/account.json", import.meta.url);
+const profileFields = ["name", "email", "title", "employer", "notifications"];
 const assetMime = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -94,12 +96,19 @@ function acceptedPatch(body) {
   return keys.length > 0 && keys.every((key) => Object.hasOwn(allowed, key) && allowed[key](body[key]));
 }
 
-async function loadFixture(path) {
-  if (path === undefined) return seed;
-  if (typeof path !== "string" || !isAbsolute(path)) throw new Error("fixture_file must be absolute");
-  const fixture = JSON.parse(await readFile(path, "utf8"));
+async function loadFixture(path, expectedDigest) {
+  if (path !== undefined && (typeof path !== "string" || !isAbsolute(path))) {
+    throw new Error("fixture_file must be absolute");
+  }
+  const source = path ?? defaultFixture;
+  if (!(await lstat(source)).isFile()) throw new Error("Account fixture must be a regular file");
+  const bytes = await readFile(source);
+  if (expectedDigest !== undefined && createHash("sha256").update(bytes).digest("hex") !== expectedDigest) {
+    throw new Error("Account fixture digest differs from the pinned QA input");
+  }
+  const fixture = JSON.parse(bytes);
   if (!fixture || typeof fixture !== "object" || Array.isArray(fixture) ||
-      Object.keys(seed).some((key) => !Object.hasOwn(fixture, key)) || !acceptedPatch(fixture)) {
+      profileFields.some((key) => !Object.hasOwn(fixture, key)) || !acceptedPatch(fixture)) {
     throw new Error("Invalid account fixture");
   }
   return fixture;
@@ -110,7 +119,7 @@ export async function createContext(browser, options) {
   if (!device) throw new Error("Unknown device");
   const build = await checkBuild(options.build_dir);
   const output = await prepareOutput(options.output_dir);
-  const startingFixture = Object.freeze({ ...await loadFixture(options.fixture_file) });
+  const startingFixture = Object.freeze({ ...await loadFixture(options.fixture_file, options.binding?.fixture_digest) });
   const { width, height, ...deviceOptions } = device;
   const viewport = { width, height };
   const videoDir = privatePath(output, "recordings");

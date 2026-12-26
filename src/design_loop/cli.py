@@ -46,6 +46,7 @@ def parser():
         "resume",
         "cancel",
         "answer",
+        "build",
         "review",
         "retry",
         "extend",
@@ -110,6 +111,12 @@ def parser():
             p.add_argument("run_id")
             if name not in READS:
                 p.add_argument("--expected-revision", type=int)
+        if name == "build":
+            p.add_argument(
+                "--repair-drill",
+                action="store_true",
+                help="compile and measure the known 8 px defect before its repair",
+            )
         if name == "report":
             p.add_argument("--open-index-path", action="store_true")
         if name in ("review", "cancel", "extend"):
@@ -377,6 +384,8 @@ def dispatch(args):
             from . import workspace_cli
 
             return workspace_cli.dispatch(args, ledger, pid)
+        if cmd == "build":
+            raise ValueError("build requires a workspace run")
         if cmd == "verify":
             return controller.Controller(ledger, args.run_id, pid).audit_run(), 0
         if cmd in READS:
