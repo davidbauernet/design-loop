@@ -2,6 +2,8 @@
 
 import sqlite3
 
+from .errors import IntegrityError, LeaseError
+
 MIGRATIONS = {
     1: """
 CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, created TEXT NOT NULL);
@@ -247,19 +249,159 @@ CREATE TABLE control_requests(
  reason TEXT NOT NULL, revision INTEGER NOT NULL, applied TEXT);
 CREATE UNIQUE INDEX one_control_signal ON control_requests(run) WHERE applied IS NULL;
 """,
+    4: """
+ALTER TABLE runs RENAME TO migration4_runs;
+CREATE TABLE runs(
+ id TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches,
+ mode TEXT NOT NULL CHECK(mode IN ('supervised','autonomous','creative_director','research_only')),
+ phase TEXT NOT NULL CHECK(phase IN ('INITIALIZED','PREPARING_FILE','PREPARING_WORKSPACE',
+     'DESIGNING','IMPLEMENTING','AWAITING_CLARIFICATION','VERIFYING','TESTING',
+     'SYNTHESIZING','AWAITING_REVIEW','FINALIZING','VALIDATING','COMPLETE')),
+ status TEXT NOT NULL CHECK(status IN ('RUNNING','PAUSED','RETRY_PENDING','BLOCKED',
+     'BUDGET_EXHAUSTED','RECOVERING','FAILED','CANCELLED','FINISHED')),
+ revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+ return_to TEXT, config TEXT NOT NULL CHECK(json_valid(config)),
+ spent INTEGER NOT NULL DEFAULT 0 CHECK(spent>=0), reserved INTEGER NOT NULL DEFAULT 0 CHECK(reserved>=0),
+ selected TEXT REFERENCES iterations, reason TEXT, updated TEXT NOT NULL,
+ workflow_version INTEGER NOT NULL DEFAULT 2 CHECK(workflow_version IN (2,3)),
+ legacy_readonly INTEGER NOT NULL DEFAULT 0 CHECK(legacy_readonly IN (0,1)),
+ CHECK(status<>'FINISHED' OR phase='COMPLETE'),
+ CHECK(mode<>'research_only' OR phase<>'DESIGNING'),
+ CHECK(legacy_readonly=0 OR workflow_version=2),
+ CHECK(phase<>'PREPARING_FILE' OR (workflow_version=2 AND legacy_readonly=0)),
+ CHECK(phase<>'PREPARING_WORKSPACE' OR workflow_version=3 OR legacy_readonly=1));
+INSERT INTO runs
+ SELECT id,branch,mode,
+   CASE phase WHEN 'PREPARING_FILE' THEN 'PREPARING_WORKSPACE' ELSE phase END,
+   CASE WHEN status IN ('FAILED','CANCELLED','FINISHED') THEN status ELSE 'BLOCKED' END,
+   revision + (phase='PREPARING_FILE' OR status NOT IN ('FAILED','CANCELLED','FINISHED')),
+   CASE return_to WHEN 'PREPARING_FILE' THEN 'PREPARING_WORKSPACE' ELSE return_to END,
+   config,spent,reserved,selected,
+   CASE WHEN status IN ('FAILED','CANCELLED','FINISHED') THEN reason
+     ELSE 'Legacy run held read-only. Verify its source and evidence before any new workspace run.' END,
+   CASE WHEN phase='PREPARING_FILE' OR status NOT IN ('FAILED','CANCELLED','FINISHED')
+     THEN strftime('%Y-%m-%dT%H:%M:%f+00:00','now') ELSE updated END,
+   2,1
+ FROM migration4_runs;
+INSERT INTO transitions(run,rev,before_state,after_state,actor,reason,at)
+ SELECT r.id,r.revision,json_object('phase',old.phase,'status',old.status),
+   json_object('phase',r.phase,'status',r.status),'controller',
+   'Schema 4 preserved the legacy run as read-only'
+     || CASE WHEN old.reason IS NULL THEN '' ELSE '. Previous reason: ' || old.reason END,
+   r.updated
+ FROM runs r JOIN migration4_runs old ON old.id=r.id WHERE r.revision<>old.revision;
+DROP TABLE migration4_runs;
+
+CREATE TRIGGER run_identity BEFORE UPDATE OF branch,mode,workflow_version,legacy_readonly ON runs
+ WHEN NEW.branch IS NOT OLD.branch OR NEW.mode IS NOT OLD.mode
+   OR NEW.workflow_version IS NOT OLD.workflow_version OR NEW.legacy_readonly IS NOT OLD.legacy_readonly
+ BEGIN SELECT RAISE(ABORT,'run identity is immutable'); END;
+CREATE TRIGGER run_selection BEFORE UPDATE OF selected ON runs WHEN NEW.selected IS NOT NULL
+ AND NOT EXISTS (
+   SELECT 1 FROM iterations i JOIN branches b ON b.id=i.branch
+   JOIN branches own ON own.id=NEW.branch
+   WHERE i.id=NEW.selected AND b.project=own.project
+ )
+ BEGIN SELECT RAISE(ABORT,'selected iteration must belong to the project'); END;
+CREATE TRIGGER run_initial_selection BEFORE INSERT ON runs WHEN NEW.selected IS NOT NULL
+ AND NOT EXISTS (
+   SELECT 1 FROM iterations i JOIN branches b ON b.id=i.branch
+   JOIN branches own ON own.id=NEW.branch
+   WHERE i.id=NEW.selected AND b.project=own.project
+ )
+ BEGIN SELECT RAISE(ABORT,'selected iteration must belong to the project'); END;
+CREATE TRIGGER legacy_run_update BEFORE UPDATE ON runs WHEN OLD.legacy_readonly=1
+ BEGIN SELECT RAISE(ABORT,'legacy run is read-only'); END;
+CREATE TRIGGER legacy_run_delete BEFORE DELETE ON runs WHEN OLD.legacy_readonly=1
+ BEGIN SELECT RAISE(ABORT,'legacy run is read-only'); END;
+CREATE TRIGGER legacy_control_request BEFORE INSERT ON control_requests
+ WHEN (SELECT legacy_readonly FROM runs WHERE id=NEW.run)=1
+ BEGIN SELECT RAISE(ABORT,'legacy run is read-only'); END;
+CREATE TRIGGER legacy_document_insert BEFORE INSERT ON documents
+ WHEN (SELECT legacy_readonly FROM runs WHERE id=NEW.run)=1
+ BEGIN SELECT RAISE(ABORT,'legacy run is read-only'); END;
+
+ALTER TABLE iterations ADD COLUMN source_ref TEXT;
+ALTER TABLE iterations ADD COLUMN base_commit TEXT;
+ALTER TABLE iterations ADD COLUMN workspace_id TEXT;
+ALTER TABLE iterations ADD COLUMN access TEXT CHECK(access IN ('authoring','readonly'));
+CREATE UNIQUE INDEX unique_workspace ON iterations(workspace_id) WHERE workspace_id IS NOT NULL;
+CREATE TRIGGER legacy_iteration_insert BEFORE INSERT ON iterations
+ WHEN (SELECT legacy_readonly FROM runs WHERE id=NEW.run)=1
+ BEGIN SELECT RAISE(ABORT,'legacy run is read-only'); END;
+CREATE TRIGGER legacy_iteration_update BEFORE UPDATE ON iterations
+ WHEN (SELECT legacy_readonly FROM runs WHERE id=OLD.run)=1
+ BEGIN SELECT RAISE(ABORT,'legacy run is read-only'); END;
+CREATE TRIGGER legacy_iteration_delete BEFORE DELETE ON iterations
+ WHEN (SELECT legacy_readonly FROM runs WHERE id=OLD.run)=1
+ BEGIN SELECT RAISE(ABORT,'legacy run is read-only'); END;
+
+CREATE TRIGGER workspace_iteration_insert BEFORE INSERT ON iterations
+ WHEN (SELECT workflow_version FROM runs WHERE id=NEW.run)=3
+ AND (
+   NEW.state<>'reserved' OR NEW.workspace_id IS NOT NULL
+   OR NEW.source_file IS NOT NULL OR NEW.paper_file IS NOT NULL OR NEW.url IS NOT NULL
+   OR NEW.base_commit IS NULL OR length(NEW.base_commit) NOT IN (40,64)
+   OR NEW.base_commit GLOB '*[^0-9a-f]*'
+   OR NEW.access IS NOT CASE (SELECT mode FROM runs WHERE id=NEW.run)
+     WHEN 'research_only' THEN 'readonly' ELSE 'authoring' END
+   OR (NEW.access='readonly' AND (NEW.source_ref IS NULL OR length(trim(NEW.source_ref))=0))
+   OR (NEW.parent IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM iterations p JOIN runs r ON r.id=p.run
+       WHERE p.id=NEW.parent AND p.state='frozen' AND r.workflow_version=3
+         AND p.git_commit=NEW.base_commit
+   ))
+ )
+ BEGIN SELECT RAISE(ABORT,'invalid workspace iteration or unverified parent'); END;
+CREATE TRIGGER workspace_iteration_update BEFORE UPDATE ON iterations
+ WHEN (SELECT workflow_version FROM runs WHERE id=OLD.run)=3
+ AND (
+   NEW.source_ref IS NOT OLD.source_ref OR NEW.base_commit IS NOT OLD.base_commit
+   OR NEW.access IS NOT OLD.access OR NEW.source_file IS NOT OLD.source_file
+   OR NEW.paper_file IS NOT OLD.paper_file OR NEW.url IS NOT OLD.url
+   OR NEW.copy_status IS NOT OLD.copy_status
+   OR (OLD.workspace_id IS NOT NULL AND NEW.workspace_id IS NOT OLD.workspace_id)
+   OR (NEW.state IN ('working','frozen') AND (NEW.workspace_id IS NULL OR length(trim(NEW.workspace_id))=0))
+   OR (NEW.state='frozen' AND (
+     OLD.state<>'working' OR NEW.git_commit IS NULL OR length(NEW.git_commit) NOT IN (40,64)
+     OR NEW.git_commit GLOB '*[^0-9a-f]*'
+   ))
+ )
+ BEGIN SELECT RAISE(ABORT,'workspace identity is immutable and freeze requires a verified commit'); END;
+""",
 }
 
 
 def migrate(conn: sqlite3.Connection) -> None:
     latest = max(MIGRATIONS)
-    if conn.execute("PRAGMA user_version").fetchone()[0] == latest:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version == latest:
         return
-    conn.execute("BEGIN IMMEDIATE")
+    # Rebuilding a referenced table requires disabling enforcement before BEGIN.
+    # Keep dependent table and trigger references pointing at the canonical name.
+    rebuild = version < 4 <= latest
+    if conn.in_transaction:
+        raise ValueError("ledger migrations require their own transaction")
+    if rebuild:
+        foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+        legacy_rename = conn.execute("PRAGMA legacy_alter_table").fetchone()[0]
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("PRAGMA legacy_alter_table=ON")
     try:
+        conn.execute("BEGIN IMMEDIATE")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version > latest:
             raise ValueError(f"ledger schema {version} is newer than this controller")
         for number in range(version + 1, latest + 1):
+            if (
+                number == 4
+                and conn.execute(
+                    "SELECT 1 FROM controller_leases WHERE julianday(expires)>julianday('now')"
+                ).fetchone()
+            ):
+                raise LeaseError(
+                    "stop the active legacy controller before migrating its ledger"
+                )
             statement = ""
             for line in MIGRATIONS[number].splitlines(keepends=True):
                 statement += line
@@ -271,7 +413,13 @@ def migrate(conn: sqlite3.Connection) -> None:
                     f"migration {number} ended with an incomplete statement"
                 )
             conn.execute(f"PRAGMA user_version={number}")
+        if rebuild and conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise IntegrityError("ledger migration failed foreign key validation")
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
+    finally:
+        if rebuild:
+            conn.execute(f"PRAGMA legacy_alter_table={legacy_rename}")
+            conn.execute(f"PRAGMA foreign_keys={foreign_keys}")

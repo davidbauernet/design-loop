@@ -29,6 +29,18 @@ PHASE_EDGES: Mapping[str, frozenset[str]] = MappingProxyType(
     }
 )
 
+# Keep the original graph for the old fixture and host regression paths. New
+# workspace runs use the same phases with preparation bound to a Git workspace.
+WORKSPACE_PHASE_EDGES: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        ("PREPARING_WORKSPACE" if phase == "PREPARING_FILE" else phase): frozenset(
+            "PREPARING_WORKSPACE" if target == "PREPARING_FILE" else target
+            for target in targets
+        )
+        for phase, targets in PHASE_EDGES.items()
+    }
+)
+
 TERMINAL_STATUSES = frozenset({"FAILED", "CANCELLED", "FINISHED"})
 
 STATUS_EDGES: Mapping[str, frozenset[str]] = MappingProxyType(
@@ -65,25 +77,36 @@ STATUS_EDGES: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 
 
-def phase_destinations(phase: str, mode: str) -> frozenset[str]:
-    choices = PHASE_EDGES[phase]
+def phase_destinations(
+    phase: str, mode: str, *, workflow_version: int = 2
+) -> frozenset[str]:
+    graph = WORKSPACE_PHASE_EDGES if workflow_version == 3 else PHASE_EDGES
+    choices = graph[phase]
     if mode == "research_only":
         choices = choices - {"DESIGNING"}
         if phase == "VERIFYING":
             choices = choices | {"SYNTHESIZING"}
-    elif phase == "PREPARING_FILE":
+    elif phase in {"PREPARING_FILE", "PREPARING_WORKSPACE"}:
         choices = choices - {"IMPLEMENTING"}
     return choices
 
 
-def validate_phase(before: str, after: str, mode: str, *, guard: bool = False) -> None:
-    if before not in PHASE_EDGES or after not in PHASE_EDGES:
+def validate_phase(
+    before: str,
+    after: str,
+    mode: str,
+    *,
+    guard: bool = False,
+    workflow_version: int = 2,
+) -> None:
+    graph = WORKSPACE_PHASE_EDGES if workflow_version == 3 else PHASE_EDGES
+    if before not in graph or after not in graph:
         raise TransitionError(f"unknown phase in {before} → {after}")
     if mode == "research_only" and after == "DESIGNING":
         raise TransitionError("research-only runs cannot enter DESIGNING")
     if before == after:
         return
-    if after not in phase_destinations(before, mode):
+    if after not in phase_destinations(before, mode, workflow_version=workflow_version):
         raise TransitionError(f"illegal {mode} phase edge {before} → {after}")
     if not guard:
         raise TransitionError(f"phase exit guard is unsatisfied for {before} → {after}")
@@ -106,9 +129,12 @@ def validate_change(
     mode: str,
     *,
     guard: bool = False,
+    workflow_version: int = 2,
 ) -> None:
     validate_status(before_status, after_status, after_phase)
-    validate_phase(before_phase, after_phase, mode, guard=guard)
+    validate_phase(
+        before_phase, after_phase, mode, guard=guard, workflow_version=workflow_version
+    )
     if (
         before_phase != after_phase
         and before_status != "RUNNING"

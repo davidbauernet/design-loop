@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
@@ -57,6 +58,8 @@ def stable_op_key(
 
 
 _UNCHANGED = object()
+_COMMIT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_WORKSPACE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _JOB_ROLES = {
     "human",
     "controller",
@@ -147,6 +150,14 @@ class Ledger:
         row = self.conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
             raise ValueError(f"unknown run {run_id}")
+        return row
+
+    def require_writable_run(self, run_id: str) -> sqlite3.Row:
+        row = self.get_run(run_id)
+        if row["legacy_readonly"]:
+            raise ConflictError(
+                "legacy run is read-only; verify its source and evidence before starting a new workspace run"
+            )
         return row
 
     def project_for_run(self, run_id: str) -> str:
@@ -293,7 +304,7 @@ class Ledger:
                 return receipt
             previous = None
             if run_id is not None:
-                previous = self.get_run(run_id)
+                previous = self.require_writable_run(run_id)
                 actual_project = self.project_for_run(run_id)
                 if project_id is not None and project_id != actual_project:
                     raise ConflictError("run belongs to a different project")
@@ -340,6 +351,7 @@ class Ledger:
                     current["status"],
                     previous["mode"],
                     guard=True,
+                    workflow_version=previous["workflow_version"],
                 )
                 revision = previous["revision"] + 1
                 changed = conn.execute(
@@ -388,11 +400,17 @@ class Ledger:
         reason: str | None = None,
         return_to: str | None | object = _UNCHANGED,
     ) -> None:
-        row = self.get_run(run_id)
+        row = self.require_writable_run(run_id)
         phase = row["phase"] if phase is None else phase
         status = row["status"] if status is None else status
         validate_change(
-            row["phase"], row["status"], phase, status, row["mode"], guard=guard
+            row["phase"],
+            row["status"],
+            phase,
+            status,
+            row["mode"],
+            guard=guard,
+            workflow_version=row["workflow_version"],
         )
         if phase != row["phase"]:
             self._validated_phase = (run_id, row["phase"], phase)
@@ -477,9 +495,11 @@ class Ledger:
         *,
         parent: str | None = None,
         source_file: str | None = None,
+        source_ref: str | None = None,
+        base_commit: str | None = None,
         iteration_id: str | None = None,
     ) -> str:
-        run = self.get_run(run_id)
+        run = self.require_writable_run(run_id)
         branch = conn.execute(
             "SELECT * FROM branches WHERE id=?", (run["branch"],)
         ).fetchone()
@@ -488,13 +508,50 @@ class Ledger:
             raise ConflictError(
                 "parent is not the branch head; fork from the selected iteration"
             )
+        iteration_id = iteration_id or new_id()
+        if run["workflow_version"] == 3:
+            if source_file is not None:
+                raise ValueError("workspace iterations require a source reference")
+            if base_commit is None or _COMMIT_ID.fullmatch(base_commit) is None:
+                raise ValueError("base commit must be a full Git object ID")
+            readonly = run["mode"] == "research_only"
+            if readonly and (source_ref is None or not source_ref.strip()):
+                raise ValueError("research-only requires a verified source reference")
+            if (
+                current is not None
+                and not conn.execute(
+                    "SELECT 1 FROM iterations i JOIN runs r ON r.id=i.run "
+                    "WHERE i.id=? AND i.state='frozen' AND r.workflow_version=3 AND i.git_commit=?",
+                    (current, base_commit),
+                ).fetchone()
+            ):
+                raise ConflictError(
+                    "workspace base must match a verified frozen parent"
+                )
+            conn.execute(
+                "INSERT INTO iterations(id,run,branch,number,parent,source_ref,base_commit,access,copy_status,state) "
+                "SELECT ?,?,?,COALESCE(MAX(number),0)+1,?,?,?,?,?,'reserved' FROM iterations WHERE branch=?",
+                (
+                    iteration_id,
+                    run_id,
+                    branch["id"],
+                    current,
+                    source_ref,
+                    base_commit,
+                    "readonly" if readonly else "authoring",
+                    "readonly" if readonly else "workspace",
+                    branch["id"],
+                ),
+            )
+            return iteration_id
+        if source_ref is not None or base_commit is not None:
+            raise ValueError("workspace inputs require workflow version 3")
         if source_file is None and current is not None:
             source_file = conn.execute(
                 "SELECT paper_file FROM iterations WHERE id=?", (current,)
             ).fetchone()[0]
         if run["mode"] == "research_only" and not source_file:
             raise ValueError("research-only requires a source file")
-        iteration_id = iteration_id or new_id()
         conn.execute(
             "INSERT INTO iterations(id,run,branch,number,parent,source_file,copy_status,state) "
             "SELECT ?,?,?,COALESCE(MAX(number),0)+1,?,?,?,'reserved' FROM iterations WHERE branch=?",
@@ -510,6 +567,33 @@ class Ledger:
         )
         return iteration_id
 
+    def activate_workspace(
+        self,
+        conn: sqlite3.Connection,
+        run_id: str,
+        iteration_id: str,
+        workspace_id: str,
+    ) -> None:
+        run = self.require_writable_run(run_id)
+        if run["workflow_version"] != 3:
+            raise ConflictError("workspace activation requires workflow version 3")
+        if _WORKSPACE_ID.fullmatch(workspace_id) is None:
+            raise ValueError("invalid workspace identifier")
+        stored = conn.execute(
+            "SELECT state,workspace_id FROM iterations WHERE id=? AND run=?",
+            (iteration_id, run_id),
+        ).fetchone()
+        if stored is None:
+            raise ValueError("iteration does not belong to the run")
+        if stored["state"] == "working" and stored["workspace_id"] == workspace_id:
+            return
+        if stored["state"] != "reserved" or stored["workspace_id"] is not None:
+            raise ConflictError("only a reserved iteration can activate a workspace")
+        conn.execute(
+            "UPDATE iterations SET state='working',workspace_id=? WHERE id=?",
+            (workspace_id, iteration_id),
+        )
+
     def freeze_iteration(
         self,
         conn: sqlite3.Connection,
@@ -519,6 +603,7 @@ class Ledger:
         *,
         git_commit: str | None = None,
     ) -> None:
+        run = self.require_writable_run(run_id)
         stored = conn.execute(
             "SELECT i.*,b.head,b.origin,r.mode FROM iterations i JOIN branches b ON b.id=i.branch "
             "JOIN runs r ON r.id=i.run "
@@ -540,19 +625,30 @@ class Ledger:
             raise ConflictError("only a working iteration can be frozen")
         if (stored["head"] or stored["origin"]) != stored["parent"]:
             raise ConflictError("iteration parent is no longer the current branch head")
-        if stored["mode"] == "research_only":
-            allowed_files = {"readonly"}
-        elif stored["source_file"] is not None or stored["parent"] is not None:
-            allowed_files = {"verified"}
+        commit = git_commit or stored["git_commit"]
+        if run["workflow_version"] == 3:
+            if (
+                not stored["workspace_id"]
+                or not commit
+                or _COMMIT_ID.fullmatch(commit) is None
+            ):
+                raise ConflictError(
+                    "freeze requires a workspace and verified Git commit"
+                )
         else:
-            allowed_files = {"created", "verified"}
-        if not stored["paper_file"] or stored["copy_status"] not in allowed_files:
-            raise ConflictError(
-                "iteration has no registered Paper file with the required copy status"
-            )
+            if stored["mode"] == "research_only":
+                allowed_files = {"readonly"}
+            elif stored["source_file"] is not None or stored["parent"] is not None:
+                allowed_files = {"verified"}
+            else:
+                allowed_files = {"created", "verified"}
+            if not stored["paper_file"] or stored["copy_status"] not in allowed_files:
+                raise ConflictError(
+                    "iteration has no registered Paper file with the required copy status"
+                )
         conn.execute(
             "UPDATE iterations SET state='frozen',manifest=?,git_commit=?,finalized=? WHERE id=?",
-            (manifest_id, git_commit or stored["git_commit"], self.now(), iteration_id),
+            (manifest_id, commit, self.now(), iteration_id),
         )
         conn.execute(
             "UPDATE branches SET head=? WHERE id=?", (iteration_id, stored["branch"])
@@ -595,7 +691,7 @@ class Ledger:
     ) -> str:
         from design_loop.models import Envelope
 
-        run = self.get_run(run_id)
+        run = self.require_writable_run(run_id)
         input_revision = (
             run["revision"] + 1 if input_revision is None else input_revision
         )
@@ -684,8 +780,8 @@ class Ledger:
         )
         return job_id
 
-    @staticmethod
-    def _job(conn: sqlite3.Connection, run_id: str, job_id: str) -> sqlite3.Row:
+    def _job(self, conn: sqlite3.Connection, run_id: str, job_id: str) -> sqlite3.Row:
+        self.require_writable_run(run_id)
         job = conn.execute(
             "SELECT * FROM jobs WHERE id=? AND run=?", (job_id, run_id)
         ).fetchone()
@@ -907,6 +1003,7 @@ class Ledger:
         self, conn: sqlite3.Connection, run_id: str, *, force: bool = False
     ) -> list[str]:
         """Fence abandoned attempts and hold external writes until their receipts are reconciled."""
+        self.require_writable_run(run_id)
         jobs = conn.execute(
             "SELECT id,attempt FROM jobs WHERE run=? AND status='leased' AND (? OR lease_until<=?)",
             (run_id, force, self.now()),
