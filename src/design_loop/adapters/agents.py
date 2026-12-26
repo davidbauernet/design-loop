@@ -29,17 +29,20 @@ MAX_TEXT_BYTES = 64_000
 MAX_IMAGE_BYTES = 4_000_000
 
 
-def instructions(role):
+def instructions(role, *, version=1):
     if role not in ROLES:
         raise ValueError("unknown role")
+    if type(version) is not int or version not in (1, 3):
+        raise ValueError("unknown prompt version")
     names = [role] if role == "participant" else ["shared", role]
     return "\n".join(
-        (ROOT / "prompts" / (name + ".v1.md")).read_text() for name in names
+        (ROOT / "prompts" / f"{name}.v{version}.md").read_text(encoding="utf-8")
+        for name in names
     )
 
 
-def revisions():
-    return {role: digest(instructions(role)) for role in sorted(ROLES)}
+def revisions(*, version=1):
+    return {role: digest(instructions(role, version=version)) for role in sorted(ROLES)}
 
 
 class View(Record):

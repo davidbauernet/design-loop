@@ -1,12 +1,54 @@
 ---
 name: design-loop
-description: Run or inspect the local Penny design iteration pilot, resolve a design clarification, review evidence, and validate a selected prototype.
+description: Run the local Penny workspace pilot, inspect a design clarification and resume through the approved implementation handoff.
 ---
 
-Work in the repository root with the editable package and Node dependencies installed as described in README.md. Use the CLI for every state change. Read the current run with `design-loop status RUN_ID --json` and inspect `inbox` before acting. Never turn an unsupported assertion into release evidence.
+Work from the repository root after installing the locked dependencies in the operator guide. Use the controller CLI for durable changes. Read a run's status and inbox before acting.
 
-1. Confirm the intended project and mode. Run `design-loop doctor --offline`. Use the offline fixture only for Penny. Preserve the distinction between scripted browser observations and feedback from people. Never infer business decisions from the sample answer.
-2. Initialize with the approved brief and start with the approved study. Use `--offline` for the local pilot. A read-only study requires a source and cannot authorize edits or copies. For a live request run `doctor --live`, show blockers and stop at the capability boundary. Follow the supervised handoff in README.md. Use scoped host claims and typed replies. Require explicit authority for each destination and billable model use. Verify the whole-file copy and unchanged parent before child edits. Reconcile uncertain effects before retrying. Keep host tokens private. Send only blinded work orders to semantic reviewers. Never offer unattended live operation.
-3. Include `--request-id UUID --expected-revision N --json` on existing-run mutations. Reuse the same ID, revision and payload after a lost response. Exit 3 is a checkpoint. Exit 4 requires a fresh status read before a different request. Keep goals, hidden checks and other sessions out of participant context.
-4. Present the exact clarification, source and alternatives. Relay an authorized answer using `answer`. Leave unsupported design changes pending. After QA, open the report path for the operator on request. Summarize measured scores, coverage, exclusions, limitations and proposed changes. Ask for the authorized decision and rationale. In creative director mode include the alternatives and record the chosen direction.
-5. Use `review` for decisions and `resume` for recoverable interruptions. Do not bypass approval or QA. Use `verify` to check files and scores. Use `report` for the index, identify the selected file and build, and distinguish holdout results from development results. Report unmet targets, corruption and missing evidence explicitly. The automated demonstration script supplies synthetic approvals and must never stand in for a human on a real project.
+## Start an offline workspace run
+
+Use an approved product brief, creative brief and study. The explicit source reference selects the v3 lifecycle for the Penny fixture.
+
+```bash
+design-loop init --project penny --brief examples/profile/brief.yaml
+design-loop start penny --offline --source-ref fixture:penny --study examples/profile/study.yaml --json
+```
+
+Use the returned run ID.
+
+```bash
+design-loop status RUN_ID --json
+design-loop inbox RUN_ID --json
+design-loop schema ClarificationResolution --json
+design-loop schema --json
+```
+
+The fixture exercises source verification, a disposable working revision, durable job handoff and recovery. For an authoring sandbox exercise, pass `--sandbox-jobs` at start on a host where `design-loop sandbox probe --json` passes. If the probe fails, surface its reported blocker and keep sandboxed dispatch disabled.
+
+## Resolve a clarification
+
+Present the pending clarification with its source revision, uncertainty and alternatives. Carry forward the exact decision and rationale from the authorized designer or human. Leave critical questions pending until the controller accepts an answer. Unrelated work may proceed through the actions listed by the controller.
+
+The operator answer supplies the approved `destination` and `rationale`. The controller binds them to the question and records the `ClarificationResolution`. The following answer file is specific to the offline Penny demonstration.
+
+```bash
+design-loop answer RUN_ID CLR-001 --file examples/profile/workspace-answer.json --expected-revision N --request-id UUID --json
+```
+
+The Phase 2 workspace run stops at the implementation handoff after the answer. Report that checkpoint and any open work. A synthetic fixture decision provides no evidence of implementation, QA, study results or human approval.
+
+## Recover or stop
+
+Read the fresh run revision before each existing-run mutation and use a new request ID for a new action. Substitute the returned run ID and revision and a UUID in the examples.
+
+```bash
+design-loop pause RUN_ID --expected-revision N --request-id UUID --json
+design-loop resume RUN_ID --expected-revision N --request-id UUID --json
+design-loop cancel RUN_ID --reason "Operator stopped the pilot" --expected-revision N --request-id UUID --json
+```
+
+For a lost response, retry with the same request ID, revision and payload. Exit 3 indicates a checkpoint. On exit 4, inspect fresh status and inbox before issuing a different request. Keep the study and other jobs' artifacts outside participant inputs.
+
+## Existing runs
+
+Continue a legacy run using its recorded inputs and the legacy commands in the operator guide. Preserve its original evidence and reuse the pinned prompt version. For a live legacy request, check `design-loop doctor --live`, report outstanding blockers, and follow the authorized supervised handoff. Keep participant materials blinded and settle uncertain effects before issuing another write.
