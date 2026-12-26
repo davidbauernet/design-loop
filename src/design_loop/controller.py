@@ -102,13 +102,17 @@ def available_directions(current, protected):
     }
 
 
-class Controller(Evidence):
+class RunContext:
+    """Shared run state, revision checkpoints and private study rosters."""
+
+    brief_type = config.BriefInput
+
     def __init__(self, ledger, rid, pid, token=None):
         self.ledger, self.db, self.root = ledger, ledger.conn, ledger.root
         self.rid, self.pid, self.token = rid, pid, token
         self.config = config.RunConfig.model_validate_json(self.run["config"])
         self.study = config.StudyInput.model_validate(self.read("study", "initial"))
-        self.brief = config.BriefInput.model_validate(self.read("brief", "initial"))
+        self.brief = self.brief_type.model_validate(self.read("brief", "initial"))
         self.base = self.root / "runs" / rid
 
     @property
@@ -265,6 +269,8 @@ class Controller(Evidence):
             )
             self.put("study_plan", str(number), plan.model_dump())
 
+
+class Controller(RunContext, Evidence):
     def status(self):
         run, it = self.run, self.iteration
         phase, state = run["phase"], run["status"]

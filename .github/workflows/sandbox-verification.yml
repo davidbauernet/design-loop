@@ -2,13 +2,15 @@ name: Sandbox verification
 
 on:
   push:
-    branches: [phase1-truecanvas]
+    branches: [phase1-truecanvas, phase2-controller]
   pull_request:
     paths:
       - .github/workflows/sandbox-verification.yml
       - scripts/verify-sandbox.sh
       - src/design_loop/**
       - tests/**
+      - prompts/**
+      - .agents/skills/design-loop/**
       - templates/react/**
       - browser/**
       - examples/profile/**
@@ -85,7 +87,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: phase1-isolation-${{ github.run_attempt }}
+          name: workspace-isolation-${{ github.run_attempt }}
           path: test-results/phase1/
           retention-days: 7
           if-no-files-found: warn

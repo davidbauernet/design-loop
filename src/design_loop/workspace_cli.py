@@ -1,0 +1,121 @@
+"""Operator routing and replayable responses for workspace runs."""
+
+import json
+import subprocess
+from hashlib import sha256
+from pathlib import Path
+from uuid import UUID
+
+from . import config, workspace
+from .adapters import penny_workspace as penny
+from .heartbeat import heartbeat
+from .storage import ConflictError, LeaseError, json_data, new_id
+
+
+def start_inputs(args, ledger):
+    saved = json.loads((ledger.root / "project.json").read_text())
+    if not args.offline or args.agent_adapter not in (None, "scripted"):
+        raise ValueError(
+            "workspace jobs currently require --offline and scripted workers"
+        )
+    if args.source_file or args.from_iteration:
+        raise ValueError("workspace source must be a registered fixture")
+    product = saved["brief"]["product"]
+    if product.pop("source_file", None):
+        raise ValueError("legacy file cannot be a workspace source")
+    source = product.get("source_ref")
+    if (args.source_ref or source) != penny.SOURCE or source not in (
+        None,
+        penny.SOURCE,
+    ):
+        raise ValueError("unknown or conflicting workspace source")
+    product["source_ref"] = penny.SOURCE
+    brief = workspace.Brief.model_validate(saved["brief"])
+    cfg = config.RunConfig.model_validate(
+        saved["config"]
+        | {
+            "branch": args.branch or saved["config"]["branch"],
+            "mode": args.mode or saved["config"]["mode"],
+            "paper_adapter": "offline",
+            "agent_adapter": "scripted",
+        }
+    )
+    if cfg.mode != "supervised" or cfg.devices != config.default_devices():
+        raise ValueError(
+            "workspace handoff requires supervised Penny desktop and mobile"
+        )
+    study = config.load_study(args.study, cfg)
+    return {
+        "brief": brief,
+        "cfg": cfg,
+        "study": study,
+        "sandbox_jobs": args.sandbox_jobs,
+    }
+
+
+def dispatch(args, ledger, pid):
+    cmd = args.cmd
+    rid = getattr(args, "run_id", None)
+    if cmd in ("status", "inbox"):
+        return workspace.Workspace(ledger, rid, pid).status(), 0
+    if cmd not in ("start", "pause", "resume", "cancel", "answer"):
+        raise ValueError("unsupported workspace operation")
+    if rid and (not args.request_id or args.expected_revision is None):
+        raise ValueError(
+            "workspace mutations require --request-id and --expected-revision"
+        )
+    request = str(UUID(args.request_id)) if args.request_id else new_id()
+    expected = getattr(args, "expected_revision", None)
+    data = {}
+    if cmd == "start":
+        data = start_inputs(args, ledger)
+    elif cmd == "answer":
+        data = {
+            "question": args.question,
+            "file": json.loads(Path(args.file).read_text()),
+        }
+    elif cmd == "cancel":
+        data = {"reason": args.reason}
+    digest = sha256(json_data([cmd, rid, expected, data]).encode()).hexdigest()
+    with ledger.lease(pid) as token:
+        cached = ledger.conn.execute(
+            "SELECT * FROM cli_receipts WHERE id=?", (request,)
+        ).fetchone()
+        if cached:
+            if cached["fingerprint"] != digest:
+                raise ConflictError("request ID already belongs to different inputs")
+            return json.loads(cached["response"]), cached["code"]
+        if cmd == "start":
+            rid = workspace.create(ledger, pid, token, request, data)
+        run = workspace.Workspace(ledger, rid, pid, token)
+        if cmd != "start":
+            run.command(cmd, data, request, expected)
+        with heartbeat(run):
+            try:
+                run.drive()
+            except LeaseError:
+                raise
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                subprocess.SubprocessError,
+            ) as exc:
+                run.block(exc)
+        result = run.status() | {"request_id": request}
+        code = (
+            0
+            if result["status"] == "CANCELLED"
+            or result["handoff"]
+            and result["status"] == "RUNNING"
+            else 3
+        )
+        if result["status"] == "BLOCKED":
+            code = 5
+        with ledger.transaction() as db:
+            ledger._check_lease(pid, token)
+            db.execute(
+                "INSERT INTO cli_receipts VALUES(?,?,?,?,?)",
+                (request, rid, digest, json_data(result), code),
+            )
+        return result, code

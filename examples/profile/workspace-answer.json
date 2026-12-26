@@ -1,0 +1,4 @@
+{
+  "destination": "profile.personal.editor",
+  "rationale": "The overview has no active section. Open the first tab and preserve the selected section when entering from a section."
+}

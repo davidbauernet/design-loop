@@ -22,6 +22,9 @@ READS = {"status", "inbox", "report", "verify"}
 def parser():
     base = argparse.ArgumentParser(prog="design-loop")
     commands = base.add_subparsers(dest="cmd", required=True)
+    schema = commands.add_parser("schema", help="export workspace JSON schemas")
+    schema.add_argument("name", nargs="?")
+    schema.add_argument("--json", action="store_true")
     canvas = commands.add_parser("canvas", help="exercise the disposable Penny canvas")
     canvas.add_argument("action", choices=["proof"])
     canvas.add_argument(
@@ -91,6 +94,15 @@ def parser():
             )
             p.add_argument("--offline", action="store_true")
             p.add_argument("--source-file")
+            p.add_argument(
+                "--source-ref",
+                help="use the registered workspace snapshot fixture:penny",
+            )
+            p.add_argument(
+                "--sandbox-jobs",
+                action="store_true",
+                help="require OS isolation for scripted workspace jobs",
+            )
             p.add_argument("--agent-adapter", choices=["scripted", "sdk"])
             p.add_argument("--from-iteration")
             p.add_argument("--branch")
@@ -281,6 +293,10 @@ def locate(base, rid):
 
 def dispatch(args):
     cmd = args.cmd
+    if cmd == "schema":
+        from .contracts import schema
+
+        return schema(args.name), 0
     if cmd in {"canvas", "sandbox"} or (cmd == "doctor" and args.phase1):
         from . import phase1
 
@@ -301,7 +317,13 @@ def dispatch(args):
         else locate(base, args.run_id)
     )
     if cmd == "init":
-        brief = config.load_brief(args.brief)
+        data = config._load_mapping(args.brief)
+        if isinstance(data.get("product"), dict) and "source_ref" in data["product"]:
+            from .workspace import Brief
+
+            brief = Brief.model_validate(data)
+        else:
+            brief = config.BriefInput.model_validate(data)
         cfg = config.load_config(args.config)
         payload = {
             "brief": brief.model_dump(mode="json"),
@@ -324,6 +346,29 @@ def dispatch(args):
         raise ValueError("initialize project first")
     with Ledger(root) as ledger:
         pid = ledger.conn.execute("SELECT id FROM projects").fetchone()[0]
+        if cmd == "start":
+            saved_project = json.loads((root / "project.json").read_text())
+            use_workspace = (
+                args.source_ref is not None
+                or args.sandbox_jobs
+                or "source_ref" in saved_project["brief"]["product"]
+            )
+        else:
+            row = ledger.get_run(args.run_id)
+            if row["legacy_readonly"]:
+                if cmd not in ("status", "inbox"):
+                    raise ConflictError("migrated legacy run is read-only")
+                return {
+                    **{k: row[k] for k in ("revision", "phase", "status", "reason")},
+                    "run_id": args.run_id,
+                    "legacy_readonly": True,
+                    "next_actions": [],
+                }, 0
+            use_workspace = row["workflow_version"] == 3
+        if use_workspace:
+            from . import workspace_cli
+
+            return workspace_cli.dispatch(args, ledger, pid)
         if cmd == "verify":
             return controller.Controller(ledger, args.run_id, pid).audit_run(), 0
         if cmd in READS:
@@ -339,6 +384,8 @@ def dispatch(args):
         if "file" in data:
             data["file"] = json.loads(Path(data["file"]).read_text())
         if cmd == "start":
+            data.pop("source_ref")
+            data.pop("sandbox_jobs")
             saved = json.loads((root / "project.json").read_text())
             brief = config.BriefInput.model_validate(saved["brief"])
             opts = {k: data[k] for k in ("mode", "branch") if data[k]}

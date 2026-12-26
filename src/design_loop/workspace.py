@@ -1,0 +1,538 @@
+"""Revision-fenced workspace controller for the scripted Penny handoff.
+
+Only typed proposals travel out of the worker. There is no job endpoint for
+accessing arbitrary files, running host commands, publishing Git or passing QA.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import contracts, job_cli
+from .adapters import agents, authoring, build
+from .adapters import penny_workspace as penny
+from .canvas import CanvasManifest, layout_digest, render_input_digest
+from .controller import RunContext
+from .models import Record, Text
+from .storage import ConflictError, LeaseError, json_data, new_id, stable_op_key
+
+QUESTION = "CLR-001"
+DESTINATIONS = ("profile.personal.editor", "profile.professional.editor")
+ROLES = {
+    "design.submit": "designer",
+    "clarification.ask": "engineer",
+    "clarification.answer": "designer",
+    "prototype.submit": "engineer",
+}
+BASES = {
+    "design.submit": "canvas",
+    "clarification.ask": "design",
+    "clarification.answer": "question",
+    "prototype.submit": "resolution",
+}
+
+
+class Brief(Record):
+    product: contracts.ProjectBrief
+    creative: contracts.CreativeBrief
+
+
+class Decision(Record):
+    destination: Text
+    rationale: Text
+
+
+class Handoff(Record):
+    design_ref: Text
+    spec_ref: Text
+    resolution_ref: Text
+    check: Text
+
+
+@dataclass(frozen=True)
+class Channel:
+    run: str
+    iteration: str
+    job: str
+    attempt: int
+    role: str
+    op: str
+    revision: int
+    base: str
+    digest: str
+
+
+def create(ledger, pid, token, request, inputs):
+    """Start only from the registered offline source. Retrying never moves a ref."""
+
+    brief, cfg, study = inputs["brief"], inputs["cfg"], inputs["study"]
+
+    def initialize(db, _):
+        rid, branch = new_id(), new_id()
+        db.execute(
+            "INSERT INTO branches VALUES(?,?,?,NULL,NULL)", (branch, pid, cfg.branch)
+        )
+        db.execute(
+            """INSERT INTO runs(id,branch,mode,phase,status,config,updated,workflow_version)
+                      VALUES(?,?,?,'INITIALIZED','RUNNING',?,?,3)""",
+            (rid, branch, cfg.mode, cfg.model_dump_json(), ledger.now()),
+        )
+        iid = ledger.reserve_iteration(
+            db, rid, source_ref=penny.SOURCE, base_commit=commit
+        )
+        for kind, obj in (
+            ("brief", brief),
+            ("prompts", agents.revisions(version=3)),
+            ("config", cfg),
+            ("study", study),
+            ("execution", {"sandbox_jobs": inputs["sandbox_jobs"]}),
+        ):
+            ledger.append_document(
+                db, rid, kind, "initial", "controller", obj, iteration_id=iid
+            )
+        return {"run_id": rid}
+
+    identity = {
+        "request_id": request,
+        "project_id": pid,
+        "inputs": inputs,
+        "actor": "human",
+        "reason": "start workspace",
+    }
+    saved = ledger.request_receipt(**identity)
+    if saved:
+        return saved["run_id"]
+    existing = ledger.conn.execute(
+        "SELECT r.id FROM runs r JOIN branches b ON b.id=r.branch WHERE b.project=? AND b.name=?",
+        (pid, cfg.branch),
+    ).fetchone()
+    if existing:
+        raise ConflictError(
+            f"branch already has run {existing['id']}. Inspect its status or use --branch"
+        )
+    commit = penny.pin(ledger.root)
+    return ledger.mutate(**identity, token=token, apply=initialize)["run_id"]
+
+
+def scripted_spec():
+    return contracts.InteractionSpec(
+        screen="account.overview",
+        element="edit-profile",
+        state="signed-in",
+        trigger="activate",
+        preconditions=["signed-in"],
+        action="Open Edit Profile",
+        destination=None,
+        feedback="Show the selected tab",
+        return_behavior="Return to overview",
+        check="profile.overview.entry",
+    )
+
+
+class Workspace(RunContext):
+    brief_type = Brief
+
+    @property
+    def sandboxed(self):
+        return self.read("execution", "initial")["sandbox_jobs"]
+
+    def doc(self, kind):
+        row = self.ledger.latest_document(self.rid, kind, self.iid)
+        if not row or row["iteration"] != self.iid:
+            raise ConflictError(f"missing current {kind}")
+        return row
+
+    def pin_design(self, spec):
+        canvas = self.doc("canvas")
+        manifest = CanvasManifest.model_validate_json(canvas["body"])
+        design = contracts.DesignManifest(
+            commit=self.iteration["base_commit"],
+            canvas_ref=canvas["id"],
+            layout_digest=layout_digest(manifest),
+            design_digest=render_input_digest(manifest),
+            inventory_ref=self.doc("inventory")["id"],
+            element_map_ref=self.doc("element_map")["id"],
+            references_by_frame=self.read("references", self.iid),
+            approval_ref=self.doc("approval")["id"],
+        )
+        self.put("spec", self.iid, spec, "designer")
+        return self.put("design", self.iid, design)
+
+    def prepare(self):
+        manifest, approval, references = penny.snapshot(
+            self.root, self.iteration["base_commit"]
+        )
+        if self.sandboxed:
+            authoring.require(build.TEMPLATE / "node_modules")
+
+        def activate():
+            self.ledger.activate_workspace(self.db, self.rid, self.iid, new_id())
+            self.put("canvas", self.iid, manifest)
+            self.put("approval", self.iid, approval)
+            self.put("inventory", self.iid, manifest.frames)
+            self.put(
+                "element_map",
+                self.iid,
+                {k: v["elements"] for k, v in references.items()},
+            )
+            refs = {k: self.put("reference", k, v) for k, v in references.items()}
+            self.put("references", self.iid, refs)
+
+        self.advance("DESIGNING", "registered fixture verified", activate)
+
+    def operation(self):
+        return {
+            "DESIGNING": "design.submit",
+            "AWAITING_CLARIFICATION": "clarification.answer",
+            "IMPLEMENTING": "prototype.submit"
+            if self.read("resolution", self.iid)
+            else "clarification.ask",
+        }.get(self.run["phase"])
+
+    def queue(self, op, revision):
+        return self.ledger.queue_job(
+            self.db,
+            self.rid,
+            op,
+            ROLES[op],
+            self.doc(BASES[op])["id"],
+            iteration_id=self.iid,
+            input_revision=revision,
+        )
+
+    def claim(self):
+        """The caller cannot supply a job, role, plan revision or base."""
+        op = self.operation()
+        if not op or self.read("handoff", self.iid):
+            raise ConflictError("no authoring work available")
+
+        def issue(db, run):
+            if (
+                run["status"] != "RUNNING"
+                or self.iteration["access"] != "authoring"
+                or self.iteration["state"] != "working"
+            ):
+                raise ConflictError("workspace is inactive")
+            base = self.doc(BASES[op])
+            # Reissuing after an interruption always fences the previous channel.
+            db.execute(
+                "UPDATE jobs SET status='cancelled',lease_until=NULL WHERE run=? AND status IN ('leased','queued','retry_pending')",
+                (self.rid,),
+            )
+            job = self.queue(op, run["revision"] + 1)
+            lease = self.ledger.claim_job(
+                db, self.rid, job, ROLES[op], seconds=self.config.limits.lease_seconds
+            )
+            return {
+                "job": job,
+                "attempt": lease["attempt"],
+                "base": base["id"],
+                "digest": sha256(base["body"].encode()).hexdigest(),
+            }
+
+        result = self.checkpoint("lease " + op, issue)
+        return Channel(
+            self.rid,
+            self.iid,
+            result["job"],
+            result["attempt"],
+            ROLES[op],
+            op,
+            result["revision"],
+            result["base"],
+            result["digest"],
+        )
+
+    def _check(self, channel, run):
+        op = channel.op
+        if (
+            op != self.operation()
+            or op not in ROLES
+            or ROLES[op] != channel.role
+            or channel.run != self.rid
+            or channel.iteration != self.iid
+            or run["status"] != "RUNNING"
+            or self.iteration["state"] != "working"
+            or self.iteration["access"] != "authoring"
+            or self.stop_requested()
+        ):
+            raise ConflictError("invalid or revoked job channel")
+        base = self.doc(BASES[op])
+        job = self.ledger._job(self.db, self.rid, channel.job)
+        if (
+            job["op_key"] != stable_op_key(self.rid, self.iid, op, "", channel.revision)
+            or job["iteration"] != self.iid
+            or job["input_doc"] != base["id"]
+            or base["id"] != channel.base
+            or sha256(base["body"].encode()).hexdigest() != channel.digest
+            or not self.ledger._owns_job(job, channel.role, channel.attempt)
+        ):
+            raise LeaseError("expired job or changed base")
+        penny.verify_base(self.root, self.iteration["base_commit"])
+
+    def question(self, channel, document):
+        question = contracts.ClarificationRequest.model_validate(document, strict=True)
+        if (
+            question.design_ref != channel.base
+            or question.blocked_jobs != [channel.job]
+            or question.key != QUESTION
+            or not question.blocking
+            or tuple(question.alternatives) != DESTINATIONS
+            or question.frame_id not in self.read("references", self.iid)
+            or question.element != self.read("spec", self.iid)["element"]
+        ):
+            raise ConflictError(
+                "clarification does not match the assigned design or job"
+            )
+        ref = self.put("question", self.iid, question, "engineer")
+        self.queue("clarification.answer", channel.revision + 1)
+        self.move("AWAITING_CLARIFICATION", reason="destination decision required")
+        return ref
+
+    def resolve(self, key, document, actor):
+        if (
+            self.operation() != "clarification.answer"
+            or self.run["status"] != "RUNNING"
+        ):
+            raise ConflictError("no active clarification")
+        question = self.read("question", self.iid)
+        answer = Decision.model_validate(document, strict=True)
+        if key != question["key"] or answer.destination not in question["alternatives"]:
+            raise ConflictError("wrong clarification or unsupported destination")
+        spec = contracts.InteractionSpec.model_validate(
+            self.read("spec", self.iid) | {"destination": answer.destination}
+        )
+        spec_id = self.put("spec", self.iid, spec, actor)
+        resolution = contracts.ClarificationResolution(
+            request_ref=self.doc("question")["id"],
+            decision=answer.destination,
+            rationale=answer.rationale,
+            decided_by=actor,
+            spec_ref=spec_id,
+            changed_screens=[],
+            checks=[spec.check],
+        )
+        ref = self.put("resolution", self.iid, resolution, actor)
+        self.move("IMPLEMENTING", reason="decision and updated spec saved")
+        return ref
+
+    def submit(self, channel, request, request_id):
+        if request.op != channel.op:
+            raise ConflictError("operation differs from work order")
+
+        def apply(db, run):
+            self._check(channel, run)
+            document = request.args["document"]
+            if channel.op == "design.submit":
+                spec = contracts.InteractionSpec.model_validate(document, strict=True)
+                if spec != scripted_spec():
+                    raise ConflictError(
+                        "only the registered fixture behavior is authorized"
+                    )
+                output = self.pin_design(spec)
+                self.move("IMPLEMENTING", reason="design and interaction inputs pinned")
+            elif channel.op == "clarification.ask":
+                output = self.question(channel, document)
+            elif channel.op == "clarification.answer":
+                output = self.resolve(request.args["key"], document, "designer")
+            else:
+                handoff = Handoff.model_validate(document, strict=True)
+                if handoff != self.handoff():
+                    raise ConflictError("stale or unrelated implementation references")
+                output = self.put("handoff", self.iid, handoff, "engineer")
+                self.move(reason="implementation handoff ready for Phase 3")
+            receipt = {"output": output}
+            if not self.ledger.finish_job(
+                db,
+                self.rid,
+                channel.job,
+                channel.role,
+                channel.attempt,
+                output_doc=output,
+                receipt=receipt,
+            ):
+                raise LeaseError("job expired before acceptance")
+            return receipt
+
+        return self.ledger.mutate(
+            request_id=request_id,
+            run_id=self.rid,
+            token=self.token,
+            expected_revision=channel.revision,
+            inputs={"channel": asdict(channel), "args": request.args},
+            actor=channel.role,
+            reason=channel.op,
+            apply=apply,
+        )
+
+    def handoff(self):
+        return Handoff(
+            design_ref=self.doc("design")["id"],
+            spec_ref=self.doc("spec")["id"],
+            resolution_ref=self.doc("resolution")["id"],
+            check=self.read("spec", self.iid)["check"],
+        )
+
+    def execute(self, channel):
+        """Execute a fixed worker script. No human-supplied string is shell code."""
+
+        if agents.revisions(version=3) != self.read("prompts", "initial"):
+            raise ConflictError("worker prompts changed since startup")
+        if channel.op == "design.submit":
+            document = scripted_spec()
+        elif channel.op == "clarification.ask":
+            document = contracts.ClarificationRequest(
+                key=QUESTION,
+                design_ref=channel.base,
+                frame_id="overview-desktop",
+                element="edit-profile",
+                question="Which tab should Edit Profile open from the account overview?",
+                ambiguity="The overview has no selected section.",
+                alternatives=list(DESTINATIONS),
+                blocking=True,
+                blocked_jobs=[channel.job],
+            )
+        elif channel.op == "prototype.submit":
+            document = self.handoff()
+        else:
+            raise ConflictError("a decision requires an explicit answer")
+        packet = {"role": channel.role, "canvas": self.read("canvas", self.iid)}
+        argv = [*channel.op.split("."), "--file", "request.json"]
+        with TemporaryDirectory() as folder:
+            inputs = Path(folder)
+            (inputs / "request.json").write_text(json_data(document))
+            (inputs / "instructions.md").write_text(
+                agents.instructions(channel.role, version=3)
+            )
+            if self.sandboxed:
+                return authoring.run_job(
+                    build.TEMPLATE / "node_modules",
+                    packet=packet,
+                    inputs=inputs,
+                    script="design-loop "
+                    + " ".join(argv[:-1])
+                    + " approved/request.json",
+                )
+            return job_cli.run_fixture(packet, argv, workspace=inputs)
+
+    def drive(self):
+        """Run until a durable decision point. Never manufacture an answer."""
+        if self.run["status"] == "RUNNING" and (
+            self.pid in self.ledger.taken_over
+            or self.db.execute(
+                "SELECT 1 FROM jobs WHERE run=? AND status='leased'", (self.rid,)
+            ).fetchone()
+        ):
+            self.advance(None, "recover interrupted authoring", status="RECOVERING")
+        if self.run["status"] == "RECOVERING":
+            self.advance(
+                None,
+                "revoke interrupted attempts",
+                lambda: self.ledger.recover_jobs(self.db, self.rid, force=True),
+                status="RUNNING",
+            )
+        while self.run["status"] == "RUNNING":
+            phase = self.run["phase"]
+            if phase == "INITIALIZED":
+                self.advance(
+                    "PREPARING_WORKSPACE",
+                    "approved inputs and roster pinned",
+                    self.lock_study,
+                )
+            elif phase == "PREPARING_WORKSPACE":
+                self.prepare()
+            elif phase == "AWAITING_CLARIFICATION" or self.read("handoff", self.iid):
+                break
+            elif phase in ("DESIGNING", "IMPLEMENTING"):
+                channel = self.claim()
+                request = self.execute(channel)
+                self.submit(channel, request, new_id())
+            else:
+                raise ConflictError("outside workspace handoff phases")
+
+    def block(self, error):
+        def interrupt(db, run):
+            self.ledger.recover_jobs(db, self.rid, force=True)
+            return self.move(status="BLOCKED", reason=str(error)[:500])
+
+        self.checkpoint("authoring interrupted", interrupt)
+
+    def status(self):
+        run = self.run
+        active = run["status"] == "RUNNING"
+        pending = []
+        actions = (
+            ["pause", "cancel"]
+            if active
+            else (
+                ["resume", "cancel"]
+                if run["status"] in {"PAUSED", "BLOCKED", "RECOVERING"}
+                else []
+            )
+        )
+        if run["phase"] == "AWAITING_CLARIFICATION" and run["status"] != "CANCELLED":
+            pending.append(
+                self.read("question", self.iid)
+                | {"request_ref": self.doc("question")["id"]}
+            )
+            if active:
+                actions.append("answer")
+        elif active and not self.read("handoff", self.iid):
+            actions.append("resume")
+        return {
+            "run_id": self.rid,
+            "revision": run["revision"],
+            "phase": run["phase"],
+            "status": run["status"],
+            "active_iteration": self.iid,
+            "pending": pending,
+            "next_actions": actions,
+            "reason": run["reason"],
+            "artifact_paths": {"repository": str(self.root / "repository")},
+            "source_ref": self.iteration["source_ref"],
+            "base_commit": self.iteration["base_commit"],
+            "execution": "sandboxed-fixture" if self.sandboxed else "scripted-fixture",
+            "handoff": self.read("handoff", self.iid),
+            "untrusted_dispatch_enabled": False,
+        }
+
+    def command(self, cmd, data, request, expected):
+        def apply(db, run):
+            if cmd == "resume" and run["status"] == "RECOVERING":
+                return {}
+            if cmd not in self.status()["next_actions"]:
+                raise ConflictError("operation unavailable at this checkpoint")
+            if cmd == "answer":
+                ref = self.resolve(data["question"], data["file"], "human")
+                # The operator supplied the answer, superseding any designer lease.
+                db.execute(
+                    "UPDATE messages SET ack=? WHERE job IN (SELECT id FROM jobs WHERE run=? AND input_doc=?) AND ack IS NULL",
+                    (self.ledger.now(), self.rid, self.doc("question")["id"]),
+                )
+                db.execute(
+                    "UPDATE jobs SET status='cancelled',lease_until=NULL WHERE run=? AND input_doc=? AND status IN ('queued','leased','retry_pending')",
+                    (self.rid, self.doc("question")["id"]),
+                )
+                return {"resolution": ref}
+            if cmd == "pause":
+                self.ledger.recover_jobs(db, self.rid, force=True)
+                return self.move(status="PAUSED", reason="operator pause")
+            if cmd == "resume":
+                status = "RECOVERING" if run["status"] == "BLOCKED" else "RUNNING"
+                return self.move(status=status, reason="operator resumed workspace")
+            reason = data["reason"].strip()
+            if not reason:
+                raise ValueError("cancellation requires a reason")
+            self.ledger.set_state(db, self.rid, status="CANCELLED", reason=reason)
+            return {}
+
+        return self.checkpoint(
+            cmd,
+            apply,
+            request_id=request,
+            expected=expected,
+            inputs={"cmd": cmd, **data},
+        )

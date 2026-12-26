@@ -30,6 +30,8 @@ mkdir -p "$out"
 status=0
 .venv/bin/design-loop doctor --phase1 --json | tee "$out/capabilities.json" || status=1
 .venv/bin/python -m pytest -q tests/test_authoring.py tests/test_build.py \
+  tests/test_contracts_v3.py tests/test_prompts_v3.py tests/test_migration_v3.py \
+  tests/test_job_cli.py tests/test_workspace.py \
   --junitxml="$out/sandbox.xml" || status=1
 node --test browser/test/canvas-guard.test.mjs || status=1
 exit "$status"
