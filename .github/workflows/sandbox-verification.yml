@@ -1,0 +1,71 @@
+name: Sandbox verification
+
+on:
+  push:
+    branches: [phase1-truecanvas]
+  pull_request:
+    paths:
+      - .github/workflows/sandbox-verification.yml
+      - scripts/verify-sandbox.sh
+      - src/design_loop/**
+      - tests/**
+      - templates/react/**
+      - browser/**
+      - examples/profile/**
+      - requirements.lock
+      - pyproject.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install the sandbox tools and locked dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap util-linux
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes -r requirements.lock
+          .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+          npm ci --prefix templates/react
+          npm ci --prefix browser
+          (cd browser && npx --no-install playwright install chromium)
+
+      - name: Verify isolation and the Penny canvas as the runner user
+        shell: bash
+        run: |
+          mkdir -p test-results/phase1
+          # Only the service manager provisions the subtree. All repository
+          # code in the service runs as the unprivileged checkout owner.
+          sudo systemd-run --wait --pipe --collect --quiet \
+            --uid="$(id -u)" --gid="$(id -g)" \
+            --property=Delegate="cpu memory pids" \
+            --property=NoNewPrivileges=yes \
+            --property=RuntimeMaxSec=600 \
+            --working-directory="$GITHUB_WORKSPACE" \
+            --setenv="HOME=$HOME" --setenv="PATH=$PATH" \
+            /bin/bash scripts/verify-sandbox.sh 2>&1 | tee test-results/phase1/run.log
+
+      - name: Upload capability report and test diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: phase1-isolation-${{ github.run_attempt }}
+          path: test-results/phase1/
+          retention-days: 7
+          if-no-files-found: warn

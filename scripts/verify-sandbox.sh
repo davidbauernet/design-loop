@@ -1,0 +1,34 @@
+#!/bin/bash
+# Run only inside a fresh, delegated cgroup v2 service (see the Actions workflow).
+set -euo pipefail
+umask 077
+if [[ $EUID == 0 ]]; then
+  echo "The sandbox verification process must be unprivileged." >&2
+  exit 1
+fi
+
+relative=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
+if [[ -z $relative || $relative == / || $relative != /*.service ]]; then
+  echo "Expected a transient service with its own cgroup v2 subtree." >&2
+  exit 1
+fi
+base="/sys/fs/cgroup$relative"
+printf 'Runner uid=%s, delegated group=%s\n' "$EUID" "$base"
+bwrap --version
+# Leave the delegated parent empty before enabling domain controllers. All
+# descendants inherit membership in the controller leaf until moved by a probe.
+mkdir "$base/controller"
+echo "$$" > "$base/controller/cgroup.procs"
+echo '+cpu +memory +pids' > "$base/cgroup.subtree_control"
+cat "$base/cgroup.subtree_control"
+export DESIGN_LOOP_BUILD_CGROUP="$base"
+export DESIGN_LOOP_AUTHORING_E2E=1
+
+out=test-results/phase1
+mkdir -p "$out"
+status=0
+.venv/bin/design-loop doctor --phase1 --json | tee "$out/capabilities.json" || status=1
+.venv/bin/python -m pytest -q tests/test_authoring.py tests/test_build.py \
+  --junitxml="$out/sandbox.xml" || status=1
+node --test browser/test/canvas-guard.test.mjs || status=1
+exit "$status"
