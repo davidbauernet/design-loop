@@ -47,6 +47,9 @@ export function privatePath(base, name) {
 export async function launchBrowser({ headless = true } = {}) {
   const browser = await chromium.launch({
     headless,
+    // Use Chromium's full renderer in headless runs, as used for the approved
+    // fixture. The standalone headless shell can round text widths differently.
+    channel: browserPath ? undefined : "chromium",
     executablePath: browserPath,
     args: ["--disable-background-networking", "--disable-dev-shm-usage"],
   });

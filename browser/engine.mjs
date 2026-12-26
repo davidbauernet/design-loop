@@ -6,13 +6,13 @@ import { dirname, join } from "node:path";
 const require = createRequire(import.meta.url);
 const packagePath = dirname(require.resolve("playwright-core/package.json"));
 const revisions = JSON.parse(readFileSync(join(packagePath, "browsers.json"), "utf8")).browsers;
-const chromium = revisions.find((browser) => browser.name === "chromium-headless-shell");
+const chromium = revisions.find((browser) => browser.name === "chromium");
 const ffmpeg = revisions.find((browser) => browser.name === "ffmpeg");
 const configuredCache = process.env.PLAYWRIGHT_BROWSERS_PATH;
 const cache = configuredCache === "0"
   ? join(packagePath, ".local-browsers")
   : configuredCache || join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "ms-playwright");
-const pinnedInstalled = existsSync(join(cache, "chromium_headless_shell-" + chromium.revision));
+const pinnedInstalled = existsSync(join(cache, "chromium-" + chromium.revision));
 const systemChromium = "/usr/bin/chromium";
 const systemEncoder = "/usr/bin/ffmpeg";
 const systemAvailable = process.platform === "linux" && existsSync(systemChromium) && existsSync(systemEncoder);

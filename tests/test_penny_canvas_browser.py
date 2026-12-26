@@ -6,6 +6,7 @@ import shutil
 import socket
 import subprocess
 import time
+from pathlib import Path
 from urllib.request import urlopen
 
 import pytest
@@ -56,6 +57,9 @@ def test_render_all_penny_canvas_frames(tmp_path):
         port = sock.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
     env = clean_env() | {"HOME": str(tmp_path)}
+    env.setdefault(
+        "PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache/ms-playwright")
+    )
     with (
         (tmp_path / "vite.log").open("w+") as log,
         subprocess.Popen(

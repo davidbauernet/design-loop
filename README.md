@@ -19,7 +19,7 @@ npm ci --prefix templates/react
 design-loop doctor --offline
 ```
 
-The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker prefers Playwright's locked browser. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
+The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker uses the full Playwright Chromium build for headless QA to preserve fractional text widths. Install it with the command above. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
 
 ## Phase 3 Edit Profile
 

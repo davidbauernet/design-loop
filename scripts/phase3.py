@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+from pathlib import Path
 
 from design_loop import cli
 from design_loop.adapters.build import ROOT
@@ -90,6 +91,13 @@ def exercise(sandbox_jobs):
     return {
         "project": name,
         "execution": asked["execution"],
+        "browser": json.loads(
+            (
+                Path(created["path"])
+                / verified["attempts"][-1]["qa_path"]
+                / "result.json"
+            ).read_bytes()
+        )["environment"],
         "approved_frames": frames,
         "interactions": specs,
         "decision": decision,
