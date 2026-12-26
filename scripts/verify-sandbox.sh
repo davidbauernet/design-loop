@@ -14,6 +14,7 @@ if [[ -z $relative || $relative == / || $relative != /*.service ]]; then
 fi
 base="/sys/fs/cgroup$relative"
 printf 'Runner uid=%s, delegated group=%s\n' "$EUID" "$base"
+command -v bwrap
 bwrap --version
 # Leave the delegated parent empty before enabling domain controllers. All
 # descendants inherit membership in the controller leaf until moved by a probe.

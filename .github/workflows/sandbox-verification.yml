@@ -38,13 +38,28 @@ jobs:
       - name: Install the sandbox tools and locked dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap util-linux
+          sudo apt-get install -y --no-install-recommends apparmor bubblewrap util-linux
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes -r requirements.lock
           .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
           npm ci --prefix templates/react
           npm ci --prefix browser
           (cd browser && npx --no-install playwright install chromium)
+
+      - name: Allow the Bubblewrap launcher to create user namespaces
+        run: |
+          # Ubuntu restricts capabilities in user namespaces by default. Grant
+          # the exception only to a root-owned copy of the distribution binary.
+          if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 ]]; then
+            sudo install -D -o root -g root -m 0755 /usr/bin/bwrap /run/design-loop-ci/bwrap
+            sudo apparmor_parser --add <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile design-loop-bwrap /run/design-loop-ci/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
 
       - name: Verify isolation and the Penny canvas as the runner user
         shell: bash
@@ -58,8 +73,13 @@ jobs:
             --property=NoNewPrivileges=yes \
             --property=RuntimeMaxSec=600 \
             --working-directory="$GITHUB_WORKSPACE" \
-            --setenv="HOME=$HOME" --setenv="PATH=$PATH" \
+            --setenv="HOME=$HOME" --setenv="PATH=/run/design-loop-ci:$PATH" \
             /bin/bash scripts/verify-sandbox.sh 2>&1 | tee test-results/phase1/run.log
+
+      - name: Report sandbox policy denials
+        if: failure()
+        run: |
+          sudo journalctl -k -b --no-pager --grep='apparmor="DENIED".*(bwrap|userns)' -n 20
 
       - name: Upload capability report and test diagnostics
         if: always()

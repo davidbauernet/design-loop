@@ -47,7 +47,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 ### GitHub Actions verification
 
-[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas` and relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
+[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas` and relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
 
 Check the `phase1-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox test results and service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
 
