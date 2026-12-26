@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
-from contextlib import closing
+import stat
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from hashlib import file_digest, sha256
 from pathlib import Path, PurePosixPath
@@ -18,6 +20,10 @@ from .errors import ConflictError, IntegrityError, LeaseError
 
 if TYPE_CHECKING:
     from .ledger import Ledger
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_CHECKPOINT_DIRS = ("runs", "prototype", "repository", "paper", "receipts")
 
 
 def _digest(path: Path) -> str:
@@ -67,19 +73,108 @@ def _index(conn: sqlite3.Connection) -> list[dict]:
     ]
 
 
-def _verified_copy(source: Path, destination: Path, expected: str | None = None) -> str:
-    if not source.is_file() or source.is_symlink():
+@contextmanager
+def _backup_input(path: Path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
         raise IntegrityError(
-            f"backup source is missing or not a regular file: {source.name}"
-        )
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    shutil.copyfile(source, destination)
-    digest = _digest(destination)
-    if expected is None:
-        expected = _digest(source)
+            f"could not open regular backup file: {path.name}"
+        ) from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise IntegrityError(f"backup requires a single regular file: {path.name}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
+
+
+def _verified_copy(source: Path, destination: Path, expected: str | None = None) -> str:
+    with _backup_input(source) as original:
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with destination.open("xb") as copy:
+            shutil.copyfileobj(original, copy)
+        digest = _digest(destination)
+        if expected is None:
+            original.seek(0)
+            expected = file_digest(original, "sha256").hexdigest()
     if digest != expected:
         raise IntegrityError(f"file changed or failed its digest check: {source.name}")
     return digest
+
+
+def _inventory(directory: Path):
+    if not directory.exists() and not directory.is_symlink():
+        return
+    if not stat.S_ISDIR(directory.lstat().st_mode):
+        raise IntegrityError(f"backup requires a regular directory: {directory.name}")
+    for path in sorted(directory.rglob("*")):
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise IntegrityError(f"backup requires a single regular file: {path.name}")
+        yield path
+
+
+def _unique_json_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise IntegrityError(f"backup index has a duplicate key: {key}")
+        value[key] = item
+    return value
+
+
+def _workspace_repository_required(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute("PRAGMA user_version").fetchone()[0] >= 4
+        and conn.execute(
+            "SELECT 1 FROM runs WHERE workflow_version=3 LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def _validate_workspace_repository(root: Path, *, required: bool) -> Path | None:
+    repo = _project_path(root, "repository")[1]
+    if not repo.exists() and not required:
+        return None
+    metadata = _project_path(root, "repository/.git")[1]
+    for directory in (metadata, metadata / "objects", metadata / "refs"):
+        if directory.is_symlink() or not directory.is_dir():
+            raise IntegrityError(
+                "backup requires a complete, standalone workspace repository"
+            )
+    for name in ("HEAD", "config"):
+        with _backup_input(metadata / name):
+            pass
+    for path in (
+        "commondir",
+        "gitdir",
+        "worktrees",
+        "objects/info/alternates",
+        "objects/info/http-alternates",
+    ):
+        marker = _project_path(metadata, path)[1]
+        if marker.exists():
+            raise IntegrityError(f"backup refuses Git repository indirection: {path}")
+    if any(metadata.rglob("*.lock")):
+        raise IntegrityError("backup refuses a locked workspace repository")
+    return metadata
+
+
+def _restore_git_directories(root: Path) -> None:
+    # A Git repository may have every ref packed, leaving refs/ empty.
+    metadata = _project_path(root, "repository/.git")[1]
+    if metadata.is_dir():
+        for name in ("refs", "objects"):
+            directory = metadata / name
+            if directory.exists() and not directory.is_dir():
+                raise IntegrityError(f"backup requires a Git {name} directory")
+            directory.mkdir(mode=0o700, exist_ok=True)
 
 
 def _fresh_directory(path: str | Path) -> Path:
@@ -289,6 +384,8 @@ class ArtifactStore:
             )
             conn.commit()
             artifacts = _index(conn)
+            repo_required = _workspace_repository_required(conn)
+        _validate_workspace_repository(self.ledger.root, required=repo_required)
         files = {}
         retired = set()
         for entry in artifacts:
@@ -300,15 +397,9 @@ class ArtifactStore:
                 self.resolve(name), _project_path(temp, name)[1], entry["digest"]
             )
 
-        for directory in ("runs", "prototype", "paper", "receipts"):
+        for directory in _CHECKPOINT_DIRS:
             source_root = self.resolve(directory)
-            for source in sorted(source_root.rglob("*")):
-                if source.is_symlink():
-                    raise IntegrityError(
-                        f"backup refuses symbolic links: {source.name}"
-                    )
-                if not source.is_file():
-                    continue
+            for source in _inventory(source_root):
                 name = source.relative_to(self.ledger.root).as_posix()
                 if name not in files and name not in retired:
                     files[name] = _verified_copy(source, _project_path(temp, name)[1])
@@ -319,6 +410,8 @@ class ArtifactStore:
                 and name not in retired
             ):
                 files[name] = _verified_copy(self.resolve(name), temp / name)
+        _restore_git_directories(temp)
+        _validate_workspace_repository(temp, required=repo_required)
         index = {
             "schema_version": 1,
             "database_digest": _digest(backup_db),
@@ -338,20 +431,38 @@ class ArtifactStore:
         temp = Path(mkdtemp(prefix=f".{target.name}.", dir=target.parent))
         try:
             index_file = source / "artifact-index.json"
-            if not index_file.is_file() or index_file.is_symlink():
-                raise IntegrityError("backup artifact index is missing")
             try:
-                index = json.loads(index_file.read_text(encoding="utf-8"))
+                with _backup_input(index_file) as manifest:
+                    index = json.load(manifest, object_pairs_hook=_unique_json_object)
                 if index["schema_version"] != 1 or not isinstance(index["files"], dict):
                     raise IntegrityError("unsupported backup artifact index")
+                database_digest = index["database_digest"]
+                if not isinstance(database_digest, str) or not _SHA256.fullmatch(
+                    database_digest
+                ):
+                    raise IntegrityError("backup index has an invalid database digest")
+                paths = {"ledger.sqlite", "artifact-index.json"}
+                for name, digest in index["files"].items():
+                    canonical, _ = _project_path(source, name)
+                    if (
+                        canonical != name
+                        or not isinstance(digest, str)
+                        or not _SHA256.fullmatch(digest)
+                    ):
+                        raise IntegrityError(
+                            "backup index has an invalid path or file digest"
+                        )
+                    paths.add(name)
+                if {
+                    path.relative_to(source).as_posix() for path in _inventory(source)
+                } != paths:
+                    raise IntegrityError("backup files differ from the inventory")
                 _verified_copy(
                     source / "ledger.sqlite",
                     temp / "ledger.sqlite",
-                    index["database_digest"],
+                    database_digest,
                 )
                 for name, digest in index["files"].items():
-                    if not isinstance(digest, str) or len(digest) != 64:
-                        raise IntegrityError("backup index has an invalid file digest")
                     _verified_copy(
                         _project_path(source, name)[1],
                         _project_path(temp, name)[1],
@@ -362,6 +473,7 @@ class ArtifactStore:
                 try:
                     _check_database(conn)
                     artifacts = _index(conn)
+                    repo_required = _workspace_repository_required(conn)
                 finally:
                     conn.close()
                 if artifacts != index["artifacts"]:
@@ -377,6 +489,8 @@ class ArtifactStore:
                         raise IntegrityError(
                             f"backup artifact failed its manifest check: {artifact['path']}"
                         )
+                _restore_git_directories(temp)
+                _validate_workspace_repository(temp, required=repo_required)
             except (KeyError, TypeError, ValueError, sqlite3.DatabaseError) as exc:
                 raise IntegrityError("invalid backup index or database") from exc
             temp.rename(target)
