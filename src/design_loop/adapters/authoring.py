@@ -1,4 +1,4 @@
-"""Capability probe for disposable, role-scoped authoring shells."""
+"""Disposable, role-scoped authoring shells and their capability probe."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
+from ..job_cli import CLIENT, MAX_REQUEST_BYTES, JobRequest, parse_request, write_packet
 from . import sandbox
 from .sandbox import SandboxUnavailable
 
@@ -87,8 +88,7 @@ Promise.all([unreachable({path: socket}), unreachable({host: "127.0.0.1", port})
 """
 
 
-def _prove_roles(dependencies: Path) -> list[str]:
-    backend = sandbox._backend(dependencies)
+def _shell_mounts(backend) -> list[str]:
     bash = shutil.which("bash")
     if not bash:
         raise SandboxUnavailable("Bash is required for the authoring shell probe")
@@ -96,12 +96,23 @@ def _prove_roles(dependencies: Path) -> list[str]:
     library_mounts = sandbox._library_mounts(bash)
     # Node and Bash can share the same runtime libraries.
     node_mounts = backend[3]
-    shell_mounts = [
+    libraries = [
         flag
         for i in range(0, len(library_mounts), 3)
         if library_mounts[i + 2] not in node_mounts[2::3]
         for flag in library_mounts[i : i + 3]
     ]
+    return ["--ro-bind", bash, "/runtime/bash", *libraries]
+
+
+def _writable_scope(scope: str) -> list[str]:
+    output = "/work/" + scope
+    return ["--size", str(OUTPUT_BYTES), "--tmpfs", output, "--chmod", "0777", output]
+
+
+def _prove_roles(dependencies: Path) -> list[str]:
+    backend = sandbox._backend(dependencies)
+    shell_mounts = _shell_mounts(backend)
     with (
         tempfile.TemporaryDirectory(prefix="design-loop-authoring-") as directory,
         socket.socket(socket.AF_UNIX) as unix,
@@ -157,19 +168,7 @@ def _prove_roles(dependencies: Path) -> list[str]:
                     scope,
                     spec,
                 ],
-                options=[
-                    "--ro-bind",
-                    bash,
-                    "/runtime/bash",
-                    *shell_mounts,
-                    "--size",
-                    str(OUTPUT_BYTES),
-                    "--tmpfs",
-                    "/work/" + scope,
-                    "--chmod",
-                    "0777",
-                    "/work/" + scope,
-                ],
+                options=[*shell_mounts, *_writable_scope(scope)],
                 readonly_root=True,
                 deadline=5,
                 cpu_seconds=2,
@@ -221,3 +220,64 @@ def require(dependencies: Path) -> dict:
     if not result["available"]:
         raise SandboxUnavailable(result["reason"])
     return result
+
+
+def run_job(
+    dependencies: Path, *, packet: dict, inputs: Path, script: str
+) -> JobRequest:
+    """Run one shell and collect exactly one proposal from its stdout.
+
+    The caller projects approved inputs and binds the role and lease independently.
+    Files in inputs appear under the read-only approved/ directory in the job cwd.
+    Scratch changes are discarded once the shell stops.
+    """
+    if not script or len(script.encode("utf-8")) > MAX_REQUEST_BYTES:
+        raise ValueError("authoring script is empty or exceeds the byte limit")
+    require(dependencies)
+    backend = sandbox._backend(dependencies)
+    with tempfile.TemporaryDirectory(prefix="design-loop-job-") as directory:
+        root = Path(directory)
+        source = root / "input"
+        source.mkdir()
+        role = write_packet(source / "job.json", packet)
+        scope = ROLE_SCOPES[role]
+        approved = root / "approved"
+        sandbox.copy_reference(inputs, approved)
+        shutil.copyfile(CLIENT, source / "job_cli.mjs")
+        launcher = root / "design-loop"
+        launcher.write_text(
+            '#!/runtime/bash\nexec /runtime/node /input/job_cli.mjs /input/job.json "$@"\n',
+            encoding="utf-8",
+        )
+        launcher.chmod(0o500)
+        status, stdout, stderr, killed = sandbox._run_isolated(
+            backend,
+            source,
+            dependencies,
+            [
+                "/runtime/bash",
+                "--noprofile",
+                "--norc",
+                "-c",
+                'set -eu\ncd "$1"\nshift\n' + script,
+                "design-loop-job",
+                "/work/" + scope,
+            ],
+            options=[
+                *_shell_mounts(backend),
+                *_writable_scope(scope),
+                "--ro-bind",
+                str(approved),
+                "/work/" + scope + "/approved",
+                "--ro-bind",
+                str(launcher),
+                "/runtime/design-loop",
+            ],
+            readonly_root=True,
+            capture_bytes=MAX_REQUEST_BYTES + 1,
+        )
+    if killed or status:
+        raise ValueError(
+            f"isolated authoring shell stopped ({status}): {stderr.strip()}"
+        )
+    return parse_request(stdout, role=role)

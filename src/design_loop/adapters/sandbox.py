@@ -313,6 +313,7 @@ def _run_isolated(
     memory=GiB,
     deadline=120,
     cpu_seconds=90,
+    capture_bytes=-1,
 ):
     bwrap, node, cgroup, mounts = backend
     command = [
@@ -421,7 +422,7 @@ def _run_isolated(
             diagnostics.seek(max(0, diagnostics.tell() - 1500))
             return (
                 process.returncode,
-                output.read(),
+                output.read(capture_bytes),
                 diagnostics.read().decode("utf-8", "replace"),
                 _group_value(group / "memory.events", "oom_kill"),
             )
