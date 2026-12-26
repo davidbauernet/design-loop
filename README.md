@@ -1,6 +1,6 @@
 # Design loop
 
-This repository implements the local Penny Edit Profile pilot in [the master plan](MASTER_PLAN.md). A Python CLI controls a SQLite ledger, a separately versioned React prototype, Playwright QA, scripted desktop and mobile sessions, and static HTML reports. Run commands from the repository root.
+This repository contains the Penny Edit Profile pilot and the [Phase 1 Truecanvas and sandbox proofs](#phase-1-proofs) for [the master plan](MASTER_PLAN.md). Run commands from the repository root. The existing pilot still uses the earlier file workflow. The new proofs run independently in disposable workspaces.
 
 **Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
 
@@ -20,6 +20,36 @@ design-loop doctor --offline
 ```
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker prefers Playwright's locked browser. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
+
+## Phase 1 proofs
+
+After installation, run these commands independently. They require no model credentials, account, project directory or external publication.
+
+| Command | What it checks |
+|---|---|
+| `design-loop canvas proof --json` | Generate the two Penny artboards, simulate a coordinate change, parse it with Truecanvas and verify a single accepted revision after retry and database reopen |
+| `design-loop canvas proof --editor --json` | Use Chromium and the real local editor to check both viewports, save a fixture change in one frame, drag the mobile frame and reopen in a fresh editor |
+| `design-loop sandbox probe --json` | Check the imported-build boundary, then run fixed designer and engineer shell probes with disposable canaries |
+| `design-loop doctor --phase1 --json` | Run both the real editor and sandbox checks and report the results separately. Exit 5 if either is unavailable or fails |
+
+**Canvas scope.** The [manifest](examples/profile/design/canvas.json) supports the signed-in account overview at 1440 × 900 and 390 × 844. The adapter emits literal frames named by stable ID. It parses edits without executing submitted TSX and compares the entire source outside the two position attributes. Only the controller can accept a proposal. It checks the job, iteration, revision, lease, pause state and base document in SQLite. Accepted coordinates survive a database reopen inside the proof. The test discards the temporary database and both editor copies on exit. The checked-in manifest stays unchanged.
+
+**Execution boundary.** The editor test runs only bundled, trusted code. It copies the fixture into a private workspace, uses separate Vite and Truecanvas entry points and confines browser traffic to the two local services. A process-local HTTP guard for Truecanvas 0.8.0 requires a fresh capability and limits commands to selection and frame placement. The test checks denial of Git, MCP, resizing and file opening. Recheck the guard before upgrading Truecanvas. The production entry point and participant browser do not launch the editor.
+
+**Sandbox requirements.** Use an unprivileged Linux account with Bubblewrap, Bash, Node, `prlimit`, user namespaces and a delegated cgroup v2 subtree. Set `DESIGN_LOOP_BUILD_CGROUP` to its absolute path under `/sys/fs/cgroup` with CPU, memory and process controllers enabled. The probe requires memory and swap limits and process-tree cleanup via `cgroup.kill`. If the prerequisite probe fails, no authoring shell starts. A successful editor proof alone cannot establish OS isolation. These commands never enable untrusted agent dispatch.
+
+Run the default regression suites with `python -m pytest -q` and `npm --prefix browser test`. For strict integration checks on a provisioned runner use the following command. An unavailable sandbox fails the strict check.
+
+```sh
+DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
+  tests/test_canvas.py tests/test_phase1.py tests/test_authoring.py
+```
+
+### GitHub Actions verification
+
+[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas` and relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
+
+Check the `phase1-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox test results and service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
 
 ## Try the pilot
 

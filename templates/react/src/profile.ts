@@ -6,6 +6,11 @@ export interface Profile {
   notifications: boolean;
 }
 
+export interface ProfileClient {
+  readProfile(signal?: AbortSignal): Promise<Profile>;
+  saveProfile(change: Partial<Profile>): Promise<Profile>;
+}
+
 export type Section = "personal" | "professional" | "preferences";
 
 export const sections: Section[] = ["personal", "professional", "preferences"];

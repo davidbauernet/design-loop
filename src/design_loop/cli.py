@@ -22,6 +22,15 @@ READS = {"status", "inbox", "report", "verify"}
 def parser():
     base = argparse.ArgumentParser(prog="design-loop")
     commands = base.add_subparsers(dest="cmd", required=True)
+    canvas = commands.add_parser("canvas", help="exercise the disposable Penny canvas")
+    canvas.add_argument("action", choices=["proof"])
+    canvas.add_argument(
+        "--editor", action="store_true", help="drag and reopen in Chromium"
+    )
+    canvas.add_argument("--json", action="store_true")
+    sandbox = commands.add_parser("sandbox", help="test authoring isolation")
+    sandbox.add_argument("action", choices=["probe"])
+    sandbox.add_argument("--json", action="store_true")
     for name in (
         "init",
         "doctor",
@@ -51,6 +60,11 @@ def parser():
             mode = p.add_mutually_exclusive_group()
             mode.add_argument("--offline", action="store_true")
             mode.add_argument("--live", action="store_true")
+            mode.add_argument(
+                "--phase1",
+                action="store_true",
+                help="run trusted editor and sandbox proofs",
+            )
             p.add_argument(
                 "--probe-model",
                 action="store_true",
@@ -267,6 +281,16 @@ def locate(base, rid):
 
 def dispatch(args):
     cmd = args.cmd
+    if cmd in {"canvas", "sandbox"} or (cmd == "doctor" and args.phase1):
+        from . import phase1
+
+        if cmd == "canvas":
+            return phase1.canvas_proof(editor=args.editor), 0
+        if cmd == "sandbox":
+            return phase1.sandbox_proof()
+        if args.probe_model or args.proof_run:
+            raise ValueError("--phase1 cannot be combined with live probes")
+        return phase1.doctor()
     if cmd == "doctor":
         return doctor(args.live, args.probe_model, args.proof_run)
     base = Path(os.environ.get("DESIGN_LOOP_PROJECTS", "projects")).resolve()

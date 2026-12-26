@@ -1,4 +1,4 @@
-"""Linux namespace and cgroup v2 boundary for imported React builds."""
+"""Linux namespace and cgroup v2 boundary for isolated project processes."""
 
 from __future__ import annotations
 
@@ -197,8 +197,13 @@ def _backend(dependencies):
         raise SandboxUnavailable(
             "a writable cgroup v2 subtree delegated with cpu, memory and pids is required"
         )
+    node = str(Path(node).resolve(strict=True))
+    return bwrap, node, cgroup, _library_mounts(node)
+
+
+def _library_mounts(binary):
     libraries = subprocess.run(
-        ["ldd", str(Path(node).resolve())],
+        ["ldd", binary],
         text=True,
         capture_output=True,
         check=True,
@@ -206,7 +211,7 @@ def _backend(dependencies):
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
     ).stdout
     if "not found" in libraries:
-        raise SandboxUnavailable("Node runtime libraries are missing")
+        raise SandboxUnavailable(f"{Path(binary).name} runtime libraries are missing")
     mounts = []
     for line in libraries.splitlines():
         candidate = line.split("=>", 1)[-1].strip().split(" ", 1)[0]
@@ -215,8 +220,10 @@ def _backend(dependencies):
                 ("--ro-bind", str(Path(candidate).resolve(strict=True)), candidate)
             )
     if not mounts:
-        raise SandboxUnavailable("could not resolve the Node runtime libraries")
-    return bwrap, str(Path(node).resolve()), cgroup, mounts
+        raise SandboxUnavailable(
+            f"could not resolve the {Path(binary).name} runtime libraries"
+        )
+    return mounts
 
 
 @contextmanager
@@ -269,6 +276,44 @@ def _run(
     deadline=120,
     cpu_seconds=90,
 ):
+    return _run_isolated(
+        backend,
+        source,
+        dependencies,
+        ["/runtime/node", "-e", script, *arguments],
+        options=[
+            "--setenv",
+            "PENNY_VERSION",
+            str(edition),
+            "--setenv",
+            "NODE_OPTIONS",
+            "--max-old-space-size=640",
+            "--size",
+            str(192 * MiB),
+            "--tmpfs",
+            "/work",
+            "--chmod",
+            "0777",
+            "/work",
+        ],
+        memory=memory,
+        deadline=deadline,
+        cpu_seconds=cpu_seconds,
+    )
+
+
+def _run_isolated(
+    backend,
+    source,
+    dependencies,
+    payload,
+    *,
+    options,
+    readonly_root=False,
+    memory=GiB,
+    deadline=120,
+    cpu_seconds=90,
+):
     bwrap, node, cgroup, mounts = backend
     command = [
         bwrap,
@@ -300,12 +345,6 @@ def _run(
         "--setenv",
         "TMPDIR",
         "/tmp",
-        "--setenv",
-        "PENNY_VERSION",
-        str(edition),
-        "--setenv",
-        "NODE_OPTIONS",
-        "--max-old-space-size=640",
         "--proc",
         "/proc",
         "--dev",
@@ -317,13 +356,7 @@ def _run(
         "--chmod",
         "01777",
         "/tmp",
-        "--size",
-        str(192 * MiB),
-        "--tmpfs",
-        "/work",
-        "--chmod",
-        "0777",
-        "/work",
+        *options,
         "--ro-bind",
         str(source),
         "/input",
@@ -334,13 +367,11 @@ def _run(
         node,
         "/runtime/node",
         *mounts,
+        *(["--remount-ro", "/dev", "--remount-ro", "/"] if readonly_root else []),
         "--chdir",
         "/work",
         "--",
-        "/runtime/node",
-        "-e",
-        script,
-        *arguments,
+        *payload,
     ]
     # Attach the trusted launcher before it can fork or execute any sandbox payload.
     launch = [
