@@ -377,7 +377,9 @@ export async function verifyBehavior(browser, options, device) {
   }
   const tabs = () => page.getByRole("navigation", { name: "Profile sections" });
   const currentTab = () => tabs().locator('[aria-current="page"]');
-  const hasFocus = (element) => element.evaluate((target) => target === document.activeElement);
+  // History updates precede React's route commit and focus effect. Observe
+  // the actual focused element using the same bounded wait as the page.
+  const expectFocus = (element) => element.and(page.locator(":focus")).waitFor({ state: "attached" });
   const labels = sectionLabels(options.version);
   async function editorIs(section) {
     const path = routeFor(section, true);
@@ -425,9 +427,12 @@ export async function verifyBehavior(browser, options, device) {
       const entry = await editorIs("personal");
       await back().click();
       await pathIs("/account");
-      if (options.fault === "missing_focus") await edit().evaluate((element) => element.blur());
+      if (options.fault === "missing_focus") {
+        await expectFocus(edit());
+        await edit().evaluate((element) => element.blur());
+      }
       await check("profile.return.focus", async () => {
-        assert.equal(await hasFocus(edit()), true, "Back did not restore focus");
+        await expectFocus(edit());
         return { path: "/account", focused: "edit-profile" };
       });
       return entry;
@@ -441,7 +446,7 @@ export async function verifyBehavior(browser, options, device) {
         const entry = await editorIs(section);
         await back().click();
         await pathIs(routeFor(section));
-        assert.equal(await hasFocus(edit()), true, "Back did not restore the section entry focus");
+        await expectFocus(edit());
         return { ...entry, returnedTo: routeFor(section), focused: "edit-profile" };
       });
       await check("profile." + section + ".tab", async () => {
@@ -450,19 +455,20 @@ export async function verifyBehavior(browser, options, device) {
         const tab = page.locator('[data-geometry="tab-' + section + '"]');
         await tab.click();
         await pathIs(routeFor(section));
+        await tab.and(currentTab()).waitFor();
         assert.equal(await tab.getAttribute("aria-current"), "page");
-        assert.equal(await hasFocus(page.locator("main")), true);
+        await expectFocus(page.locator("main"));
         await runtime.open(routeFor(other, true));
         await tab.click();
         const editor = await editorIs(section);
-        assert.equal(await hasFocus(page.locator("main")), true);
+        await expectFocus(page.locator("main"));
         return { readPath: routeFor(section), editor };
       });
       await check("profile." + section + ".back", async () => {
         await runtime.open(routeFor(section));
         await page.getByRole("link", { name: /Back to overview/ }).click();
         await pathIs("/account");
-        assert.equal(await hasFocus(page.locator("main")), true);
+        await expectFocus(page.locator("main"));
         return { path: "/account", focused: "main" };
       });
     }
@@ -474,7 +480,7 @@ export async function verifyBehavior(browser, options, device) {
       await editorIs("professional");
       await page.goBack();
       const returned = await editorIs("personal");
-      assert.equal(await hasFocus(page.locator("main")), true);
+      await expectFocus(page.locator("main"));
       return returned;
     });
     await check("profile.loading", async () => {
@@ -500,7 +506,7 @@ export async function verifyBehavior(browser, options, device) {
       await edit().focus();
       await page.keyboard.press("Enter");
       await pathIs(routeFor("personal", true));
-      assert.equal(await page.locator("main").evaluate((main) => main === document.activeElement), true);
+      await expectFocus(page.locator("main"));
       await page.getByRole("link", { name: /Professional Information|Job & Employer/ }).focus();
       await page.keyboard.press("Enter");
       await pathIs(routeFor("professional", true));
@@ -525,7 +531,7 @@ export async function verifyBehavior(browser, options, device) {
       await saveButton().click();
       await check("save.error", async () => {
         await page.getByRole("alert").getByText(/We couldn’t save/).waitFor();
-        assert.equal(await hasFocus(page.getByRole("alert")), true);
+        await expectFocus(page.getByRole("alert"));
         assert.equal(await title().inputValue(), "Product Designer");
         assert.deepEqual(runtime.readFixture(), startingFixture);
         await runtime.capture("failed-save.png");

@@ -19,6 +19,19 @@ def command(*args, expected=0):
         cli.parser().parse_args([str(a) for a in args] + ["--json"])
     )
     if code != expected:
+        if args[0] == "build" and (qa := result.get("latest_qa")):
+            root = Path(result["artifact_paths"]["repository"]).parent
+            checks = json.loads(
+                (root / qa["qa_path"] / "functionality.json").read_bytes()
+            )
+            failed = [
+                (row["device"], check["key"], check.get("reason"))
+                for row in checks
+                for check in row["checks"]
+                if check["result"] != "pass"
+            ]
+            if failed:
+                raise RuntimeError(f"production behavior checks failed {failed}")
         raise RuntimeError(f"unexpected exit {code} from {args[0]}: {result}")
     return result
 
