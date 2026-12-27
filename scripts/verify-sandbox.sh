@@ -33,10 +33,15 @@ status=0
   tests/test_contracts_v3.py tests/test_prompts_v3.py tests/test_migration_v3.py \
   tests/test_job_cli.py tests/test_workspace.py tests/test_workspace_backup.py \
   tests/test_penny_design.py tests/test_workspace_build.py tests/test_release.py \
+  tests/test_workspace_{research,session,feedback,report}.py \
   --junitxml="$out/sandbox.xml" || status=1
 DESIGN_LOOP_CANVAS_E2E=1 .venv/bin/python -m pytest -q tests/test_penny_canvas_browser.py || status=1
 node --test browser/test/canvas-guard.test.mjs || status=1
 # Only workspace job clients run under Bubblewrap. The pinned fixture build
 # and independent browser checks run as the unprivileged service account.
-.venv/bin/python scripts/phase3.py --sandbox-jobs | tee "$out/phase3.json" || status=1
+if .venv/bin/python scripts/phase3.py --sandbox-jobs | tee "$out/phase3.json"; then
+  .venv/bin/python scripts/phase4.py --phase3 "$out/phase3.json" | tee "$out/phase4.json" || status=1
+else
+  status=1
+fi
 exit "$status"

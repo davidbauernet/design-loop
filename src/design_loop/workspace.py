@@ -11,11 +11,12 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import contracts, job_cli, penny_design, release, workspace_qa
+from . import contracts, job_cli, penny_design, release, workspace_qa, workspace_study
 from .adapters import agents, authoring, build
 from .adapters import penny_workspace as penny
 from .canvas import CanvasManifest, layout_digest
 from .controller import RunContext
+from .integrity import Evidence
 from .job_cli import Decision, Handoff
 from .models import Record
 from .storage import ConflictError, LeaseError, json_data, new_id, stable_op_key
@@ -116,6 +117,7 @@ def scripted_spec():
 
 class Workspace(RunContext):
     brief_type = Brief
+    register_files = Evidence.register_files
 
     @property
     def sandboxed(self):
@@ -466,6 +468,13 @@ class Workspace(RunContext):
                 release.check_candidate(self)
             elif phase == "IMPLEMENTING" and self.read("release_plan", self.iid):
                 release.compile_candidate(self)
+            elif phase == "TESTING" and self.read("study_dispatch", self.iid):
+                workspace_study.collect(self)
+            elif phase == "SYNTHESIZING":
+                workspace_study.synthesize(self)
+            elif phase == "AWAITING_REVIEW":
+                workspace_study.publish(self)
+                break
             elif phase in ("AWAITING_CLARIFICATION", "TESTING") or self.read(
                 "handoff", self.iid
             ):
@@ -514,10 +523,22 @@ class Workspace(RunContext):
             and run["phase"] in ("IMPLEMENTING", "VERIFYING")
         ):
             actions.append("resume" if plan else "build")
+        if active and run["phase"] == "TESTING":
+            actions.append(
+                "resume" if self.read("study_dispatch", self.iid) else "study"
+            )
+        if active and run["phase"] == "SYNTHESIZING":
+            actions.append("resume")
+        review = workspace_study.summary(self)
+        if run["phase"] == "AWAITING_REVIEW" and review:
+            if active:
+                actions.append("feedback" if review["index"] else "resume")
+            pending.append({"key": "review", **review})
         receipt = self.read("qa_receipt", self.iid)
         released = self.read("release", self.iid)
         return {
             "release": released,
+            "research": review,
             "repair": self.read("repair", self.iid),
             "latest_qa": receipt["summary"] if receipt and not released else None,
             "run_id": self.rid,
@@ -542,6 +563,12 @@ class Workspace(RunContext):
                 return {}
             if cmd not in self.status()["next_actions"]:
                 raise ConflictError("operation unavailable at this checkpoint")
+            if cmd == "study":
+                return workspace_study.begin(self, data["retry_drill"])
+            if cmd == "feedback":
+                from . import workspace_feedback
+
+                return workspace_feedback.apply(self, data)
             if cmd == "build":
                 return release.begin(self, data["repair_drill"])
             if cmd == "answer":

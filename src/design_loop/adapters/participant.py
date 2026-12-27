@@ -339,12 +339,14 @@ def _viewport(directory, frame, width, height):
     return "data:image/png;base64," + base64.b64encode(raw).decode()
 
 
-def run_session(browser, call, directory, assignment, options, dimensions):
+def run_session(
+    browser, call, directory, assignment, options, dimensions, *, opened=None
+):
     """Keep fixture checks, tokens and binding on this side of the model boundary."""
     profile = json.dumps(public_profile(assignment), ensure_ascii=False)
     width, height = dimensions
     public = {"profile": profile, "device": assignment.device, "viewport": dimensions}
-    frame = browser.request("open", **options)
+    frame = opened if opened is not None else browser.request("open", **options)
     session = frame["session"]
     impression = call(
         agents.View(
@@ -408,6 +410,8 @@ def run_session(browser, call, directory, assignment, options, dimensions):
             feedback = "The browser rejected that action. Use the current viewport and follow the allowed action rules."
             continue
         feedback = None
+        if delivered.get("executed") is False:
+            continue
         history.append(
             {
                 "action": action.action,

@@ -248,6 +248,42 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
             devices=list(c.config.devices),
         )
 
+    def worker(a, binding, staging, job_id):
+        packet = binding.model_dump(mode="json")
+        if adapter == "sdk":
+            from .adapters import participant
+
+            return participant.observe(
+                c, staging, dist, edition, a, fixture, packet, job_id=job_id
+            )
+        return build.worker(
+            "session",
+            staging,
+            dist,
+            edition,
+            timeout=limits.session_minutes * 60 + 30,
+            device=a.device,
+            profile_id=binding.session,
+            fixture_file=fixture,
+            action_limit=limits.actions_per_task,
+            time_limit_ms=limits.session_minutes * 60000,
+            start_path=a.scenario.start_path,
+            goal=a.scenario.goal,
+            video=c.config.browser.record_video,
+            trace=c.config.browser.trace,
+            binding=packet,
+            **research.scripted_inputs(a, edition),
+        )
+
+    return collect_attempts(c, iid, panel, meta, out, kind, verify_release, worker)
+
+
+def collect_attempts(
+    c, iid, panel, meta, out, kind, verify_release, worker, *, capture_interrupted=False
+):
+    """Share the dispatch journal and evidence checks across trusted browser adapters."""
+    limits = c.config.limits
+    adapter = c.config.agent_adapter
     verify_release()
 
     def expected(a, attempt, sid):
@@ -272,8 +308,25 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
             "error": error[:500] or "worker interrupted",
         }
 
-    def store(a, binding, raw, job_id, *, interrupted=False):
+    def paths(binding):
         directory = research.attempt_directory(out, binding)
+        staging = directory.with_name(f".{directory.name}-capture-{binding.session}")
+        if any(
+            path.is_symlink() or path.resolve() != path.absolute()
+            for path in (directory, staging)
+        ):
+            raise ValueError("unexpected link in participant capture path")
+        return directory, staging
+
+    def store(a, binding, raw, job_id, *, interrupted=False):
+        directory, staging = paths(binding)
+        # A hard stop can skip the worker's finally block. Recover only this
+        # journaled session's files, then seal them as uncounted evidence.
+        if interrupted and staging.exists():
+            if directory.exists() or not staging.is_dir():
+                raise ValueError("ambiguous interrupted browser capture")
+            build.checksums(staging)
+            staging.rename(directory)
         directory.mkdir(parents=True, mode=0o700, exist_ok=True)
         result_file = directory / "result.json"
         rejected_file = directory / "worker-receipt.json"
@@ -282,18 +335,21 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
         paper.save(result_file, raw)
         try:
             attempt, hashes = research.validate_attempt(
-                a, raw, binding, out, c.config, sealed=False
+                a,
+                raw,
+                binding,
+                out,
+                c.config,
+                sealed=False,
+                capture_interrupted=capture_interrupted,
             )
-            if (
-                attempt.counted
-                and c.db.execute(
-                    """SELECT 1 FROM sessions s JOIN documents d ON s.result=d.id
-                   WHERE s.counted=1 AND json_extract(d.body, '$.receipt.capture.context')=?""",
-                    (attempt.browser_context,),
-                ).fetchone()
-            ):
+            if (context := (raw.get("capture") or {}).get("context")) and c.db.execute(
+                """SELECT 1 FROM sessions s JOIN documents d ON s.result=d.id
+                   WHERE json_extract(d.body, '$.receipt.capture.context')=?""",
+                (context,),
+            ).fetchone():
                 raise ValueError(
-                    "browser context was already counted in another assignment"
+                    "browser context was already counted in another assignment or attempt"
                 )
         except (OSError, TypeError, ValueError) as exc:
             if not rejected_file.exists():
@@ -303,7 +359,13 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
             )
             paper.save(result_file, raw)
             attempt, hashes = research.validate_attempt(
-                a, raw, binding, out, c.config, sealed=False
+                a,
+                raw,
+                binding,
+                out,
+                c.config,
+                sealed=False,
+                capture_interrupted=capture_interrupted,
             )
 
         receipt = {"receipt": raw, "evidence": hashes}
@@ -410,7 +472,12 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
             else:
                 receipt = json.loads(row["body"])
                 attempt, _ = research.validate_attempt(
-                    a, receipt, binding, out, c.config
+                    a,
+                    receipt,
+                    binding,
+                    out,
+                    c.config,
+                    capture_interrupted=capture_interrupted,
                 )
                 if attempt.counted != bool(row["counted"]):
                     raise ValueError(
@@ -461,36 +528,11 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
         return issued
 
     def observe(a, binding, job_id):
-        directory = research.attempt_directory(out, binding)
-        staging = directory.with_name(f".{directory.name}-capture-{binding.session}")
-        packet = binding.model_dump(mode="json")
+        directory, staging = paths(binding)
         try:
             if directory.exists() or staging.exists():
                 raise ValueError("browser attempt already has a capture directory")
-            if adapter == "sdk":
-                from .adapters import participant
-
-                return participant.observe(
-                    c, staging, dist, edition, a, fixture, packet, job_id=job_id
-                )
-            return build.worker(
-                "session",
-                staging,
-                dist,
-                edition,
-                timeout=limits.session_minutes * 60 + 30,
-                device=a.device,
-                profile_id=binding.session,
-                fixture_file=fixture,
-                action_limit=limits.actions_per_task,
-                time_limit_ms=limits.session_minutes * 60000,
-                start_path=a.scenario.start_path,
-                goal=a.scenario.goal,
-                video=c.config.browser.record_video,
-                trace=c.config.browser.trace,
-                binding=packet,
-                **research.scripted_inputs(a, edition),
-            )
+            return worker(a, binding, staging, job_id)
         except (budgets.BudgetExhausted, budgets.RatesUnavailable):
             raise
         except (RuntimeError, subprocess.TimeoutExpired, ValueError, OSError) as exc:
@@ -501,8 +543,9 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
 
     def pending(a):
         previous = evidence[a.id]
-        return len(previous) <= limits.session_retries and not any(
-            item["receipt"]["outcome"] in models.VALID_OUTCOMES for item in previous
+        return len(previous) <= limits.session_retries and all(
+            item["receipt"]["outcome"] in {"interrupted", "infrastructure"}
+            for item in previous
         )
 
     with ThreadPoolExecutor(max_workers=limits.parallel_sessions) as pool:

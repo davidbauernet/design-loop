@@ -102,11 +102,11 @@ export async function startSession(browser, options) {
       await page.reload({ waitUntil: "domcontentloaded" });
       reloaded = true;
       const visibleTitle = page.getByRole("textbox", { name: "Job title" });
-      if (await visibleTitle.count() || (await page.locator("main[data-screen]").getAttribute("data-screen")) === "account.professional.editor") {
+      if ((await page.locator("main[data-screen]").getAttribute("data-screen")) === "account.professional.editor") {
         await visibleTitle.waitFor();
-        reloadMatches = await visibleTitle.inputValue() === firstRead.title;
-      } else {
-        reloadMatches = true;
+        const visibleEmployer = page.getByRole("textbox", { name: "Employer" });
+        reloadMatches = await visibleTitle.inputValue() === firstRead.title &&
+          await visibleEmployer.inputValue() === startingFixture.employer;
       }
       artifacts.reload = await runtime.capture("reload.png");
     }
@@ -153,7 +153,7 @@ export async function startSession(browser, options) {
       if (outcome) return { ...publicViewport(), outcome };
       if (performance.now() - started > timeLimit) {
         outcome = options.binding?.adapter === "sdk" ? "infrastructure" : "limit";
-        return { ...publicViewport(), outcome };
+        return { ...publicViewport(), outcome, executed: false };
       }
       let editable = false;
       if (action?.action === "type" || (action?.action === "key" && ["Control+a", "Meta+a"].includes(action.value))) {

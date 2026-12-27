@@ -677,12 +677,21 @@ def test_interrupted_and_invalid_workers_are_journaled_before_retry(
                 tuple(row)
                 for row in ctl.db.execute("SELECT outcome,counted FROM sessions")
             ] == [(None, 0)]
+            # Simulate a process exit before its staging directory was published.
+            sid = ctl.db.execute("SELECT id FROM sessions").fetchone()[0]
+            partial = folder / "sessions" / assignment.id / "attempt-1"
+            staging = partial.with_name(f".attempt-1-capture-{sid}")
+            partial.rename(staging)
             evidence = pilot.collect(ctl, iteration, folder, [assignment], 2)
             assert [item["receipt"]["outcome"] for item in evidence[assignment.id]] == [
                 "interrupted",
                 "infrastructure",
                 "verified",
             ]
+            assert not staging.exists()
+            assert ctl.db.execute(
+                "SELECT 1 FROM artifacts WHERE path LIKE '%/attempt-1/partial.txt'"
+            ).fetchone()
             assert attempt_numbers == [1, 2, 3]
             assert [
                 tuple(row)

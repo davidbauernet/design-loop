@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
 
-from . import config, workspace
+from . import config, workspace, workspace_study
 from .adapters import penny_workspace as penny
 from .heartbeat import heartbeat
 from .storage import ConflictError, LeaseError, json_data, new_id
@@ -56,13 +56,48 @@ def start_inputs(args, ledger):
 def dispatch(args, ledger, pid):
     cmd = args.cmd
     rid = getattr(args, "run_id", None)
+    if cmd == "report":
+        from . import workspace_feedback
+
+        return workspace_feedback.show(
+            workspace.Workspace(ledger, rid, pid), args.finding, args.threads
+        ), 0
     if cmd in ("status", "inbox"):
-        return workspace.Workspace(ledger, rid, pid).status(), 0
+        run = workspace.Workspace(ledger, rid, pid)
+        status = run.status()
+        if cmd == "inbox" and status["research"]:
+            status["designer_briefs"] = [
+                {
+                    "id": row["id"],
+                    "status": row["status"],
+                    "brief": json.loads(row["body"]),
+                }
+                for row in ledger.conn.execute(
+                    """SELECT d.id,d.body,j.status FROM documents d JOIN jobs j ON j.input_doc=d.id
+                    WHERE d.run=? AND d.iteration=? AND d.kind='revision_brief'
+                    AND j.owner='designer' AND j.status='queued' ORDER BY d.rev""",
+                    (rid, run.iid),
+                )
+            ]
+        return status, 0
     if cmd == "verify":
         from . import release
 
-        return release.verify(workspace.Workspace(ledger, rid, pid)), 0
-    if cmd not in ("start", "pause", "resume", "cancel", "answer", "build"):
+        run = workspace.Workspace(ledger, rid, pid)
+        audit = release.verify(run)
+        if run.read("study_report", run.iid):
+            audit["research"] = workspace_study.audit(run)
+        return audit, 0
+    if cmd not in (
+        "start",
+        "pause",
+        "resume",
+        "cancel",
+        "answer",
+        "build",
+        "study",
+        "feedback",
+    ):
         raise ValueError("unsupported workspace operation")
     if rid and (not args.request_id or args.expected_revision is None):
         raise ValueError(
@@ -80,6 +115,12 @@ def dispatch(args, ledger, pid):
         }
     elif cmd == "build":
         data = {"repair_drill": args.repair_drill}
+    elif cmd == "study":
+        data = {"retry_drill": args.retry_drill}
+    elif cmd == "feedback":
+        from . import workspace_feedback
+
+        data = workspace_feedback.load(Path(args.file), args.target, args.finding)
     elif cmd == "cancel":
         data = {"reason": args.reason}
     digest = sha256(json_data([cmd, rid, expected, data]).encode()).hexdigest()

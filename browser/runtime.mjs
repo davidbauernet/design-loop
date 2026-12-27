@@ -122,7 +122,8 @@ export async function createContext(browser, options) {
   if (!device) throw new Error("Unknown device");
   const build = await checkBuild(options.build_dir);
   const output = await prepareOutput(options.output_dir);
-  const startingFixture = Object.freeze({ ...await loadFixture(options.fixture_file, options.binding?.fixture_digest) });
+  const fixtureDigest = options.binding?.fixture_digest ?? options.fixture_digest;
+  const startingFixture = Object.freeze({ ...await loadFixture(options.fixture_file, fixtureDigest) });
   const { width, height, ...deviceOptions } = device;
   const viewport = { width, height };
   const videoDir = privatePath(output, "recordings");

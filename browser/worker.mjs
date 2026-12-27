@@ -37,7 +37,7 @@ async function handle(request) {
       if (request.command === "act") return session.act(request.action);
       const result = await session.finish(request.interview);
       sessions.delete(request.session);
-      return result;
+      return { ...result, environment: engine.environment };
     }
   }
 }

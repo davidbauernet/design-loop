@@ -5,9 +5,10 @@ import json
 import re
 import struct
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from hashlib import file_digest
+from os.path import relpath
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 from uuid import NAMESPACE_URL, uuid5
@@ -414,25 +415,6 @@ def scripted_inputs(assignment: Assignment, edition: int) -> dict[str, Any]:
     }
 
 
-def _safe_ref(output_dir: Path, prefix: str, name: str, root: Path) -> str:
-    child = PurePosixPath(name)
-    anchor = PurePosixPath(prefix)
-    if (
-        not name
-        or child.is_absolute()
-        or anchor.is_absolute()
-        or ".." in child.parts
-        or ":" in name
-        or "\\" in name
-    ):
-        raise ValueError("invalid evidence path")
-    relative = anchor / child
-    path = (output_dir / relative).resolve()
-    if not path.is_relative_to(root.resolve()):
-        raise ValueError("evidence path leaves the study artifact directory")
-    return relative.as_posix()
-
-
 def _evidence_file(directory: Path, name: str) -> Path:
     relative = PurePosixPath(name)
     if (
@@ -697,6 +679,61 @@ def _session_artifacts(
     return set(screenshots + list(files.values())), screenshots
 
 
+def _interrupted_capture(
+    receipt: BrowserReceipt, directory: Path, config: RunConfig, start_path: str
+) -> set[str]:
+    """Seal the genuine partial recording from an interrupted pre-task session."""
+    assets = receipt.artifact_paths
+    required = {"binding", "capture", "events", "initial", "interview"}
+    if config.browser.trace:
+        required.add("trace")
+    if config.browser.record_video:
+        required.add("video")
+    allowed = required | {"trace", "video", "participant_inputs"}
+    capture = receipt.capture or {}
+    size = config.devices[receipt.binding.device]
+    if (
+        not required <= assets.keys() <= allowed
+        or len(set(assets.values())) != len(assets)
+        or receipt.actions
+        or receipt.events
+        or receipt.first_impression is not None
+        or receipt.interview is not None
+        or receipt.destinations
+        or receipt.destination_seen
+        or receipt.proof is not None
+        or receipt.terminal is not None
+        or capture.get("session") != receipt.binding.session
+        or capture.get("outcome") != receipt.outcome
+        or capture.get("start_path") != start_path
+        or not capture.get("start_screen")
+        or not capture.get("context")
+        or (capture.get("width"), capture.get("height")) != (size.width, size.height)
+        or type(capture.get("elapsed_ms")) is not int
+        or capture["elapsed_ms"] < 0
+    ):
+        raise ValueError("partial browser capture differs from the interrupted attempt")
+    expected = {
+        "binding": receipt.binding.model_dump(mode="json"),
+        "capture": capture,
+        "events": [],
+        "interview": None,
+    }
+    if "participant_inputs" in assets:
+        expected["participant_inputs"] = []
+    for key, value in expected.items():
+        if _artifact_json(_evidence_file(directory, assets[key])) != value:
+            raise ValueError(f"interrupted browser {key} disagrees with its receipt")
+    for key, suffix in ("initial", ".png"), ("trace", ".zip"), ("video", ".webm"):
+        if key in assets:
+            if not assets[key].endswith(suffix):
+                raise ValueError(f"invalid file type for interrupted browser {key}")
+            _check_media(
+                _evidence_file(directory, assets[key]), (size.width, size.height)
+            )
+    return set(assets.values())
+
+
 def validate_attempt(
     assignment: Assignment,
     raw: Mapping[str, Any],
@@ -705,6 +742,7 @@ def validate_attempt(
     config: RunConfig,
     *,
     sealed: bool = True,
+    capture_interrupted: bool = False,
 ) -> tuple[AttemptRecord, dict[str, str]]:
     """Check the private work order, recorded browser evidence and immutable receipt."""
     payload = raw["receipt"] if sealed else raw
@@ -728,6 +766,18 @@ def validate_attempt(
     else:
         files, screenshots = set(), []
         artifacts = {}
+        if (
+            capture_interrupted
+            and receipt.outcome == "interrupted"
+            and receipt.capture
+            and receipt.capture.get("impression_at") is None
+        ):
+            files = _interrupted_capture(
+                receipt, directory, config, assignment.scenario.start_path
+            )
+            artifacts = {
+                key: prefix + value for key, value in receipt.artifact_paths.items()
+            }
         if (directory / "worker-receipt.json").is_file():
             files.add("worker-receipt.json")
             artifacts["rejected_receipt"] = prefix + "worker-receipt.json"
@@ -1128,17 +1178,17 @@ def validate_qa(
 def _qa_artifacts(
     checks: Sequence[GateCheck], output_dir: Path, qa_dir: Path
 ) -> list[GateCheck]:
-    prefix = "../qa" if qa_dir == output_dir.parent / "qa" else "../../qa"
-    updated = []
-    for check in checks:
-        evidence = []
-        for ref in check.evidence:
-            if (qa_dir / ref).is_file() and not PurePosixPath(ref).is_absolute():
-                evidence.append(_safe_ref(output_dir, prefix, ref, qa_dir.parent))
-            else:
-                evidence.append(ref)
-        updated.append(check.model_copy(update={"evidence": evidence}))
-    return updated
+    return [
+        check.model_copy(
+            update={
+                "evidence": [
+                    relpath(_evidence_file(qa_dir, name), output_dir)
+                    for name in check.evidence
+                ],
+            }
+        )
+        for check in checks
+    ]
 
 
 def run_round(
@@ -1163,9 +1213,18 @@ def run_round(
     impression_reviews: Mapping[str, Sequence[ImpressionReview | Mapping]]
     | None = None,
     required_gate_keys: frozenset[str] = REQUIRED_GATE_KEYS,
+    qa_directory: Path | None = None,
+    summarize: Callable[
+        [Sequence[Assignment], Sequence[AttemptRecord], FidelityReport | None],
+        tuple[list[FindingRecord], list[str], list[DesignChange]],
+    ]
+    | None = None,
+    write_report: bool = True,
+    capture_interrupted: bool = False,
 ) -> RoundReport:
     directory = Path(output_dir)
-    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if write_report:
+        directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     assignment_index = {assignment.id: assignment for assignment in assignments}
     if set(evidence) - assignment_index.keys():
         raise ValueError("browser evidence includes an unassigned participant")
@@ -1185,7 +1244,7 @@ def run_round(
     qa = None
     checks = []
     if qa_receipt is not None:
-        qa_dir = (
+        qa_dir = qa_directory or (
             directory.parent.parent / "qa"
             if kind == "validation"
             else directory.parent / "qa"
@@ -1233,7 +1292,12 @@ def run_round(
                 adapter=config.agent_adapter,
             )
             attempt, _ = validate_attempt(
-                assignment, raw_attempt, binding, directory, config
+                assignment,
+                raw_attempt,
+                binding,
+                directory,
+                config,
+                capture_interrupted=capture_interrupted,
             )
             attempts.append(attempt)
     attempts = assign_counted_attempts(assignments, attempts)
@@ -1275,7 +1339,9 @@ def run_round(
     scores = score_round(
         assignments, attempts, study, config, checks, holdout=kind == "validation"
     )
-    findings, strengths, dispositions = _synthesize(assignments, attempts, qa)
+    findings, strengths, dispositions = (summarize or _synthesize)(
+        assignments, attempts, qa
+    )
     gate_passed = bool(
         qa
         and qa.passed
@@ -1352,5 +1418,6 @@ def run_round(
         comparisons["best"] = compare_rounds(report, best, config)
     if comparisons:
         report = report.model_copy(update={"comparisons": comparisons})
-    write_round_report(report, directory)
+    if write_report:
+        write_round_report(report, directory)
     return report

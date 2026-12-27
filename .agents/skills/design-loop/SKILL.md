@@ -1,6 +1,6 @@
 ---
 name: design-loop
-description: Run the local Penny workspace pilot, inspect a design clarification and verify a production build against its approved handoff.
+description: Run the local Penny workspace pilot, inspect a design clarification and verify the build and review blinded research evidence.
 ---
 
 Work from the repository root after installing the locked dependencies in the operator guide. Use the controller CLI for durable changes. Read a run's status and inbox before acting.
@@ -47,6 +47,25 @@ design-loop verify RUN_ID --json
 ```
 
 Report the verified commit, gate outcomes and evidence paths for each attempt. If blocked, inspect the reason and latest QA before resuming. Treat `TESTING` as readiness for a study. Keep synthetic approvals distinct from human decisions and study results.
+
+## Study and review
+
+From `TESTING`, run the approved offline study. Keep reserved profiles and scoring inputs private. At `AWAITING_REVIEW`, check the reported coverage, scores, excluded attempts and linked evidence.
+
+```bash
+design-loop study RUN_ID --expected-revision N --request-id UUID --json
+design-loop report RUN_ID --open-index-path --json
+design-loop report RUN_ID --finding FINDING_ID --json
+```
+
+Use the current review ID and run revision to import feedback from the matching tested page. Preview a brief before explicitly submitting it to the designer. Preserve the distinction between imported display names, operator actions and measured findings.
+
+```bash
+design-loop feedback RUN_ID --target REVIEW_ID --file Penny.comments.json --finding FINDING_ID --expected-revision N --request-id UUID --json
+design-loop report RUN_ID --threads THREAD_ID --json
+```
+
+Consult the operator guide for the submission and disposition formats. Only record a designer response supplied for that brief. Resolving a thread grants no approval to alter the tested build.
 
 ## Recover or stop
 

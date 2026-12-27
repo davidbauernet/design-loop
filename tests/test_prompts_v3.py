@@ -62,6 +62,9 @@ def test_skill_examples_use_supported_workspace_cli_and_fenced_mutations():
         "schema",
         "answer",
         "build",
+        "study",
+        "feedback",
+        "report",
         "verify",
         "pause",
         "resume",
@@ -70,7 +73,15 @@ def test_skill_examples_use_supported_workspace_cli_and_fenced_mutations():
     start = next(command for command in commands if command.cmd == "start")
     assert start.offline and start.source_ref == "fixture:penny"
     for command in commands:
-        if command.cmd in {"answer", "build", "pause", "resume", "cancel"}:
+        if command.cmd in {
+            "answer",
+            "build",
+            "study",
+            "feedback",
+            "pause",
+            "resume",
+            "cancel",
+        }:
             assert command.expected_revision == 12
             assert command.request_id == "UUID"
             assert command.json

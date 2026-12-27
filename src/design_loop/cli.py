@@ -47,6 +47,8 @@ def parser():
         "cancel",
         "answer",
         "build",
+        "study",
+        "feedback",
         "review",
         "retry",
         "extend",
@@ -117,7 +119,24 @@ def parser():
                 action="store_true",
                 help="compile and measure the known 8 px defect before its repair",
             )
+        if name == "study":
+            p.add_argument(
+                "--retry-drill",
+                action="store_true",
+                help="interrupt one browser attempt and require a fresh context",
+            )
+        if name == "feedback":
+            p.add_argument("--target", required=True, help="current research.review_id")
+            p.add_argument(
+                "--file", required=True, help="feedback command or Penny.comments.json"
+            )
+            p.add_argument("--finding")
         if name == "report":
+            p.add_argument("--finding")
+            p.add_argument(
+                "--threads",
+                help="preview the selected open threads as a revision brief",
+            )
             p.add_argument("--open-index-path", action="store_true")
         if name in ("review", "cancel", "extend"):
             p.add_argument("--reason", required=True)
@@ -384,8 +403,8 @@ def dispatch(args):
             from . import workspace_cli
 
             return workspace_cli.dispatch(args, ledger, pid)
-        if cmd == "build":
-            raise ValueError("build requires a workspace run")
+        if cmd in ("build", "study", "feedback"):
+            raise ValueError(f"{cmd} requires a workspace run")
         if cmd == "verify":
             return controller.Controller(ledger, args.run_id, pid).audit_run(), 0
         if cmd in READS:

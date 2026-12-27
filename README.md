@@ -1,6 +1,6 @@
 # Design loop
 
-Run the [Phase 3 Edit Profile exercise](#phase-3-edit-profile) to take the Truecanvas handoff through production QA, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
+Run the [Phase 4 research exercise](#phase-4-research-and-review) to take the Truecanvas handoff through production QA and a supervised review, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
 
 **Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
 
@@ -20,6 +20,50 @@ design-loop doctor --offline
 ```
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker uses the full Playwright Chromium build for headless QA to preserve fractional text widths. Install it with the command above. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
+
+## Phase 4 research and review
+
+Run the complete local demonstration in a fresh private Penny project. It includes the Phase 3 repair drill, eight scripted assignments, one intentional interruption and a synthetic comment and designer response. On a provisioned host, add `--sandbox-jobs` for the authoring shells. The controller runs trusted browser workers separately.
+
+```sh
+python scripts/phase4.py
+```
+
+To continue an existing [Phase 3](#phase-3-edit-profile) run at `TESTING`, use the commands below with its current revision and a fresh UUID. The ordinary study has no injected interruption. Add `--retry-drill` to the initial study request to exercise recovery.
+
+```sh
+design-loop study RUN_ID --expected-revision N --request-id UUID --json
+design-loop report RUN_ID --open-index-path --json
+design-loop verify RUN_ID --json
+```
+
+The controller verifies the exact production bundle and uses the roster locked before design. The development panel has six recurring profiles and two fresh profiles. The eight validation profiles remain reserved. Each browser context starts with a fresh account. The scripted participant sees its profile and viewport first. Only after the impression is recorded does it receive the goal. Scripted action choices use predetermined landmarks. Scores exercise the protocol and cannot predict customer behavior.
+
+The run stops at `AWAITING_REVIEW`. Open the local HTML file returned in `path` and keep the project tree intact for relative links. The report separates counted attempts from interruptions, links findings to recorded evidence and shows gate and cohort results. Missing coverage withholds the aggregate. Verification recomputes the study from the sealed receipts. A verified study may miss its targets.
+
+### Reviewing a finding
+
+Use `design-loop report RUN_ID --finding FINDING_ID --json` for an evidence link. Import a one-thread export from the tested Penny page with the matching frame name. Replace `REVIEW_ID` with the current `research.review_id` from status. Omit `--finding` for independent reviewer comments or multi-thread files. Read the revision and review ID again after each change.
+
+```sh
+design-loop feedback RUN_ID --target REVIEW_ID --file Penny.comments.json --finding FINDING_ID --request-id UUID --expected-revision N --json
+design-loop report RUN_ID --threads THREAD_ID --json
+design-loop feedback RUN_ID --target REVIEW_ID --file submit.json --request-id UUID --expected-revision N --json
+```
+
+The preview accepts comma-separated open thread IDs. To send the reviewed brief to the local designer inbox, save only its `submit` object as `submit.json` and issue the last command. The preview digest prevents submitting an edited or stale selection. The import preserves source attribution, original frame-local coordinates and replies. An unknown frame needs explicit reattachment.
+
+Use the same feedback command with a JSON file named `action.json` for subsequent operations. Sample payloads follow.
+
+```json
+{"action":"reply","thread_id":"THREAD_ID","text":"Please preserve the existing save behavior."}
+```
+
+```json
+{"action":"disposition","thread_id":"THREAD_ID","brief_id":"BRIEF_ID","response":"adapt","rationale":"Keep the layout stable.","proposal":"Test clearer labels on both devices."}
+```
+
+The operator records the designer's response using the brief ID from `report`. Allowed responses are `accept`, `adapt`, `defer` and `reject`. Use `resolve` or `reopen` with a thread ID, or `reattach` with a thread ID, frame ID, x and y coordinates for an orphan. Every change creates a new review snapshot. Comments and dispositions leave the measured build, scores and decision authority unchanged. Child builds and retests belong to Phase 5.
 
 ## Phase 3 Edit Profile
 
@@ -102,9 +146,9 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 ### GitHub Actions verification
 
-[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller` and `phase3-edit-profile` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
+[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller`, `phase3-edit-profile` and `phase4-research-review` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
 
-Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the Phase 3 summary in `phase3.json` and the service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
+Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the production and study summaries in `phase3.json` and `phase4.json` and the service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
 
 ## Try the pilot
 
