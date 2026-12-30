@@ -20,12 +20,34 @@ on:
       - requirements.lock
       - pyproject.toml
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Run sandbox verification or check Fireworks identity without inference
+        type: choice
+        default: sandbox
+        options: [sandbox, fireworks-auth]
 
 permissions:
   contents: read
 
 jobs:
+  authenticate:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'fireworks-auth'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: fireworks-inference
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify Fireworks federation and read the model catalog
+        run: python3 -I src/design_loop/adapters/fireworks_auth.py
+
   verify:
+    if: github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
