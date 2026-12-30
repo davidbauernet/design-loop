@@ -232,7 +232,17 @@ async function dragFrame(page, workspace, initial) {
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + 25, y + 58, { steps: 14 });
-  await page.mouse.up();
+  // Truecanvas rewrites the file in place. Read it only after the editor has
+  // acknowledged the drag, so polling cannot observe a truncated canvas.
+  const [saved] = await Promise.all([
+    page.waitForResponse(response => {
+      const request = response.request();
+      return new URL(response.url()).pathname === "/api/command" &&
+        request.method() === "POST" && request.postDataJSON()?.frame === mobileId;
+    }),
+    page.mouse.up(),
+  ]);
+  assert(saved.ok(), "Truecanvas rejected the mobile drag");
   return poll(async () => {
     const layout = await readLayout(workspace);
     assert.deepEqual(layout[desktopId], initial[desktopId], "Desktop moved during mobile drag");
