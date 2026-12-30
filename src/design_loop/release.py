@@ -38,8 +38,12 @@ def design_digest(root, commit, canvas):
 def _reference_docs(c, design):
     references = {}
     for frame, ref in design.references_by_frame.items():
-        row = c.ledger.latest_document(c.rid, "reference", frame)
-        if not row or row["id"] != ref or row["iteration"] != c.iid:
+        row = c.db.execute(
+            """SELECT id,body FROM documents WHERE run=? AND iteration=? AND kind='reference'
+               AND logical_key=? ORDER BY rev DESC LIMIT 1""",
+            (c.rid, c.iid, frame),
+        ).fetchone()
+        if not row or row["id"] != ref:
             raise IntegrityError("stale or foreign reference")
         references[frame] = json.loads(row["body"])
     return references
@@ -67,7 +71,7 @@ def inputs(c: Workspace):
             "CLR-001 requires a matching Personal Information decision for the approved Penny design"
         )
     if (
-        design.commit != c.iteration["base_commit"]
+        design.commit != c.source_commit
         or design.canvas_ref != c.doc("canvas")["id"]
         or design.approval_ref != c.doc("approval")["id"]
         or design.inventory_ref != c.doc("inventory")["id"]
@@ -190,7 +194,7 @@ def compile_candidate(c: Workspace):
     info = workspace_build.build_candidate(
         c.root,
         folder,
-        base_commit=c.iteration["base_commit"],
+        base_commit=c.source_commit,
         fault="displacement" if plan["repair_drill"] and not previous else "",
         repair_of=previous["info"]["commit"] if previous else None,
         **kwargs,
@@ -240,7 +244,14 @@ def check_candidate(c: Workspace):
     session = new_id()
     qa = folder / "qa" / session
     binding = _binding(c, candidate, session)
-    workspace_qa.measure(production, qa, binding, rows, nodes)
+    workspace_qa.measure(
+        production,
+        qa,
+        binding,
+        rows,
+        nodes,
+        edition=workspace_build.candidate_edition(production, info),
+    )
     workspace_build.verify_candidate(c.root, production, info, **kwargs)
     report, details = workspace_qa.inspect(qa, binding, rows, c.read("approval", c.iid))
     defective = info["fault"] == "displacement"

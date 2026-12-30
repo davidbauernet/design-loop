@@ -2,13 +2,14 @@ name: Sandbox verification
 
 on:
   push:
-    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review]
+    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review, phase5-archives]
   pull_request:
     paths:
       - .github/workflows/sandbox-verification.yml
       - scripts/verify-sandbox.sh
       - scripts/phase3.py
       - scripts/phase4.py
+      - scripts/phase5.py
       - scripts/penny-frame-smoke.mjs
       - src/design_loop/**
       - tests/**
@@ -27,7 +28,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -66,7 +67,7 @@ jobs:
           PROFILE
           fi
 
-      - name: Verify isolation, Edit Profile, browser research and review
+      - name: Verify isolation, Edit Profile, research, review and archives
         shell: bash
         run: |
           mkdir -p test-results/phase1
@@ -76,7 +77,7 @@ jobs:
             --uid="$(id -u)" --gid="$(id -g)" \
             --property=Delegate="cpu memory pids" \
             --property=NoNewPrivileges=yes \
-            --property=RuntimeMaxSec=600 \
+            --property=RuntimeMaxSec=900 \
             --working-directory="$GITHUB_WORKSPACE" \
             --setenv="HOME=$HOME" --setenv="PATH=/run/design-loop-ci:$PATH" \
             /bin/bash scripts/verify-sandbox.sh 2>&1 | tee test-results/phase1/run.log

@@ -8,7 +8,7 @@ from os.path import relpath
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import contracts, evaluation, research
+from . import contracts, evaluation, research, workspace_history
 from .canvas import CanvasManifest
 from .evaluation import Assignment, AttemptRecord, FindingRecord, RoundReport
 from .models import FidelityReport, GateCheck, Nonnegative, Record, Text
@@ -406,6 +406,7 @@ def synthesize(
         accessibility=checks,
         output_dir=output,
         edition=c.iteration["number"],
+        **workspace_history.comparisons(c),
         run_id=c.rid,
         iteration_id=c.iid,
         build_ref=release["commit"],

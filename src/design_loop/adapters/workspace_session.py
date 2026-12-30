@@ -344,13 +344,14 @@ def run(
         if monotonic() >= deadline:
             raise TimeoutError("scripted participant browser exceeded its deadline")
 
-    fixture = research.scripted_inputs(assignment, edition=1)
+    edition = workspace_build.candidate_edition(folder, info)
+    fixture = research.scripted_inputs(assignment, edition=edition)
     script = ScriptedPenny(fixture, _clicks(folder, assignment, *dimensions))
     output.mkdir(parents=True, mode=0o700)
     options = {
         "output_dir": str(output),
         "build_dir": str(folder / "dist"),
-        "version": 1,
+        "version": edition,
         "device": assignment.device,
         "fixture_file": str(folder / "account.json"),
         "fixture_digest": info["fixture_digest"],

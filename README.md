@@ -1,6 +1,6 @@
 # Design loop
 
-Run the [Phase 4 research exercise](#phase-4-research-and-review) to take the Truecanvas handoff through production QA and a supervised review, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
+Run the [Phase 5 archive exercise](#phase-5-archives-and-retesting) to take the Truecanvas handoff through supervised review, revision, retesting and selection, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
 
 **Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
 
@@ -20,6 +20,40 @@ design-loop doctor --offline
 ```
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker uses the full Playwright Chromium build for headless QA to preserve fractional text widths. Install it with the command above. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
+
+## Phase 5 archives and retesting
+
+Run `python scripts/phase5.py` from the repository root. On a provisioned sandbox host, add `--sandbox-jobs`. To continue the same private project from a completed Phase 4 exercise, pass `--phase4 PATH_TO_PHASE4_JSON` instead. This consumes the review checkpoint and creates an editorial fork. The script supplies synthetic operator decisions only for the demonstration.
+
+The exercise deliberately loses a Git publication receipt and resumes without republishing. It freezes main/001, revises the section labels, repeats production QA and runs eight new browser sessions. It compares both archives, forks the older one, changes a component and token in the fork's disposable source copy and exercises Save and reset in a restored project. It also checks that removing a bundle from the restore disables playback while leaving the gallery usable.
+
+### Approve a revision
+
+At `AWAITING_REVIEW`, inspect `status` and `report`. Use `research.review_id` and `research.review_revision` for the target and the top-level `revision` for the run. Refresh these after each mutation. The supported change is Penny's clearer labels for a discovery finding with an accepted or adapted designer response on a submitted brief. Obtain the operator's approval before continuing.
+
+```sh
+design-loop review RUN_ID --action continue --thread THREAD_ID --change labels --target REVIEW_ID --target-revision REVIEW_REV --reason "Retest clearer section labels" --expected-revision N --request-id UUID --json
+design-loop build RUN_ID --expected-revision N --request-id UUID --json
+design-loop study RUN_ID --expected-revision N --request-id UUID --json
+design-loop report RUN_ID --json
+design-loop review RUN_ID --action select --candidate ITERATION_ID --target REVIEW_ID --target-revision REVIEW_REV --reason "Select for independent validation" --expected-revision N --request-id UUID --json
+```
+
+The child preserves CLR-001 and links the previous decision, discussion, acceptance check and observed discovery counts. Inspect `research.retest` and `research.comparisons`. Only the leading eligible version in the run can enter `VALIDATING`. The selection records each alternative and keeps the branch head at the newest frozen iteration. Phase 6 owns the separate holdout. To archive the tested release and close development without validation, use `--action finish` with the same review fences and omit `--candidate`.
+
+### Inspect or fork an archive
+
+```sh
+design-loop archive list penny --json
+design-loop archive show ITERATION_ID --json
+design-loop archive compare PARENT_ID ITERATION_ID --json
+design-loop archive play ITERATION_ID --frame overview-mobile --json
+design-loop start penny --from-iteration ITERATION_ID --branch editorial --offline --study examples/profile/study.yaml --json
+```
+
+Open the local HTML path in `index` for the gallery or comparison. Add `--interactive` to `show` on a desktop to double-click a frame into a fresh browser context, or to `play` to interact directly. Headless playback reports the screenshot digest and whether it matches the QA still. Transient states can differ. Playback needs the matching controller browser scripts, Chromium and the saved production bundle. It performs no rebuild. Missing or modified evidence disables playback. Use the original controller revision to inspect older archives if the playback scripts change.
+
+Forking requires a fresh branch name. Keep `--sandbox-jobs` for projects started with sandboxing. Compiling a child needs the installed locked dependencies. New builds also pin their installed dependency digest. Older Phase 4 parents retain the checks recorded at build time. Only the controller publishes branch and archive refs. For interrupted publication, inspect status and resume with a new request ID. A conflicting ref blocks publication and requires inspection.
 
 ## Phase 4 research and review
 
@@ -63,7 +97,7 @@ Use the same feedback command with a JSON file named `action.json` for subsequen
 {"action":"disposition","thread_id":"THREAD_ID","brief_id":"BRIEF_ID","response":"adapt","rationale":"Keep the layout stable.","proposal":"Test clearer labels on both devices."}
 ```
 
-The operator records the designer's response using the brief ID from `report`. Allowed responses are `accept`, `adapt`, `defer` and `reject`. Use `resolve` or `reopen` with a thread ID, or `reattach` with a thread ID, frame ID, x and y coordinates for an orphan. Every change creates a new review snapshot. Comments and dispositions leave the measured build, scores and decision authority unchanged. Child builds and retests belong to Phase 5.
+The operator records the designer's response using the brief ID from `report`. Allowed responses are `accept`, `adapt`, `defer` and `reject`. Use `resolve` or `reopen` with a thread ID, or `reattach` with a thread ID, frame ID, x and y coordinates for an orphan. Every change creates a new review snapshot. Comments and dispositions leave the measured build, scores and decision authority unchanged. See [Phase 5](#phase-5-archives-and-retesting) for approving a child revision.
 
 ## Phase 3 Edit Profile
 
@@ -146,7 +180,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 ### GitHub Actions verification
 
-[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller`, `phase3-edit-profile` and `phase4-research-review` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
+[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller`, `phase3-edit-profile`, `phase4-research-review` and `phase5-archives` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
 
 Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the production and study summaries in `phase3.json` and `phase4.json` and the service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
 

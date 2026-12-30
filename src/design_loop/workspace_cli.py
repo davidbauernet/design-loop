@@ -1,6 +1,7 @@
 """Operator routing and replayable responses for workspace runs."""
 
 import json
+import re
 import subprocess
 from hashlib import sha256
 from pathlib import Path
@@ -18,13 +19,17 @@ def start_inputs(args, ledger):
         raise ValueError(
             "workspace jobs currently require --offline and scripted workers"
         )
-    if args.source_file or args.from_iteration:
+    if args.from_iteration and (not args.branch or args.source_ref):
+        raise ValueError("fork requires an explicit new --branch and no --source-ref")
+    if args.source_file:
         raise ValueError("workspace source must be a registered fixture")
     product = saved["brief"]["product"]
     if product.pop("source_file", None):
         raise ValueError("legacy file cannot be a workspace source")
     source = product.get("source_ref")
-    if (args.source_ref or source) != penny.SOURCE or source not in (
+    if (
+        args.source_ref or (penny.SOURCE if args.from_iteration else source)
+    ) != penny.SOURCE or source not in (
         None,
         penny.SOURCE,
     ):
@@ -40,6 +45,8 @@ def start_inputs(args, ledger):
             "agent_adapter": "scripted",
         }
     )
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", cfg.branch):
+        raise ValueError("invalid workspace branch")
     if cfg.mode != "supervised" or cfg.devices != config.default_devices():
         raise ValueError(
             "workspace handoff requires supervised Penny desktop and mobile"
@@ -50,6 +57,7 @@ def start_inputs(args, ledger):
         "cfg": cfg,
         "study": study,
         "sandbox_jobs": args.sandbox_jobs,
+        **({"from_iteration": args.from_iteration} if args.from_iteration else {}),
     }
 
 
@@ -84,6 +92,29 @@ def dispatch(args, ledger, pid):
         from . import release
 
         run = workspace.Workspace(ledger, rid, pid)
+        if run.iteration["state"] == "frozen":
+            from .workspace_archive import load
+
+            scene = load(ledger, run.iid)
+            selection = run.read("selection", run.iid)
+            if selection:
+                from . import workspace_history
+
+                ranking = workspace_history.rank(
+                    {
+                        a["iteration"]: a["report"]
+                        for a in [*workspace_history.prior(run), scene]
+                    }
+                )
+                if any(selection[k] != v for k, v in ranking.items()):
+                    raise ConflictError("selection does not match verified archives")
+            return {
+                "verified": True,
+                "commit": scene["commit"],
+                "artifacts": len(scene["inventory"]),
+                "research": workspace_study.summary(run),
+                "selection": selection,
+            }, 0
         audit = release.verify(run)
         if run.read("study_report", run.iid):
             audit["research"] = workspace_study.audit(run)
@@ -97,6 +128,7 @@ def dispatch(args, ledger, pid):
         "build",
         "study",
         "feedback",
+        "review",
     ):
         raise ValueError("unsupported workspace operation")
     if rid and (not args.request_id or args.expected_revision is None):
@@ -117,6 +149,23 @@ def dispatch(args, ledger, pid):
         data = {"repair_drill": args.repair_drill}
     elif cmd == "study":
         data = {"retry_drill": args.retry_drill}
+    elif cmd == "review":
+        if args.direction or args.protect:
+            raise ValueError(
+                "workspace reviews do not support direction or protection changes"
+            )
+        data = {
+            k: getattr(args, k)
+            for k in (
+                "target",
+                "target_revision",
+                "action",
+                "reason",
+                "candidate",
+                "change",
+                "thread",
+            )
+        }
     elif cmd == "feedback":
         from . import workspace_feedback
 
@@ -155,7 +204,7 @@ def dispatch(args, ledger, pid):
         result = run.status() | {"request_id": request}
         code = (
             0
-            if result["status"] == "CANCELLED"
+            if result["status"] in ("CANCELLED", "FINISHED")
             or result["handoff"]
             and result["status"] == "RUNNING"
             else 3
@@ -169,3 +218,34 @@ def dispatch(args, ledger, pid):
                 (request, rid, digest, json_data(result), code),
             )
         return result, code
+
+
+def archive(args, ledger):
+    from . import workspace_archive
+
+    if args.view == "list":
+        keys = (
+            "iteration",
+            "run_id",
+            "branch",
+            "number",
+            "parent",
+            "commit",
+            "build_digest",
+            "archive_ref",
+        )
+        return {
+            "archives": [
+                {k: a[k] for k in keys} for a in workspace_archive.list_archives(ledger)
+            ]
+        }
+    from . import archive_views
+
+    scene = workspace_archive.load(ledger, args.iteration, verify=args.view == "play")
+    if args.view == "show":
+        return archive_views.show(ledger, scene, interactive=args.interactive)
+    if args.view == "compare":
+        return archive_views.compare(
+            ledger, scene, workspace_archive.load(ledger, args.other, verify=False)
+        )
+    return archive_views.play(ledger, scene, args.frame, interactive=args.interactive)

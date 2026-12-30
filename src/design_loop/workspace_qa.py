@@ -19,14 +19,22 @@ ENTRY_CHECKS = (
 )
 
 
-def measure(folder: Path, output: Path, binding: dict, rows: list, nodes: dict):
+def measure(
+    folder: Path,
+    output: Path,
+    binding: dict,
+    rows: list,
+    nodes: dict,
+    *,
+    edition: int = 1,
+):
     # The negative control is compiled into a distinct bundle. The worker gets
     # exactly the same checks, settings and approved inputs for both builds.
     raw = build.worker(
         "qa",
         output,
         folder / "dist",
-        1,
+        edition,
         timeout=300,
         fixture_file=str(folder / "account.json"),
         design_dir=str(folder / "reference"),

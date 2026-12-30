@@ -67,6 +67,22 @@ design-loop report RUN_ID --threads THREAD_ID --json
 
 Consult the operator guide for the submission and disposition formats. Only record a designer response supplied for that brief. Resolving a thread grants no approval to alter the tested build.
 
+## Archive and revise
+
+Obtain an explicit decision on the current review packet. Use its review ID and review revision for the target and the run revision for the command. Refresh both after changes. Continue only for the approved labels proposal on the answered discovery thread. Run build and study again on the new child. Present the retest and comparisons before selection.
+
+```bash
+design-loop review RUN_ID --action continue --thread THREAD_ID --change labels --target REVIEW_ID --target-revision N --reason "Retest the approved labels" --expected-revision N --request-id UUID --json
+design-loop review RUN_ID --action select --candidate ITERATION_ID --target REVIEW_ID --target-revision N --reason "Select for independent validation" --expected-revision N --request-id UUID --json
+design-loop archive list penny --json
+design-loop archive show ITERATION_ID --json
+design-loop archive compare PARENT_ID ITERATION_ID --json
+design-loop archive play ITERATION_ID --frame overview-mobile --json
+design-loop start penny --from-iteration ITERATION_ID --branch editorial --offline --study examples/profile/study.yaml --json
+```
+
+Select only the eligible winner authorized for validation. Report the pending holdout separately. An explicit finish decision closes development without validation. Fork on a new branch and preserve the parent's sandbox setting. During interrupted publication, resume from the recorded intent. Never move refs manually or substitute a current app for missing evidence.
+
 ## Recover or stop
 
 Read the fresh run revision before each existing-run mutation and use a new request ID for a new action. Substitute the returned run ID and revision and a UUID in the examples.

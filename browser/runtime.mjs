@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { access, lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, resolve, relative, sep, extname } from "node:path";
 import { browserPath, encoderSource } from "./engine.mjs";
@@ -118,6 +118,7 @@ async function loadFixture(path, expectedDigest) {
 }
 
 export async function createContext(browser, options) {
+  const appOrigin = options.isolatedOrigin ? `http://${randomUUID()}.localhost` : origin;
   const device = devices[options.device];
   if (!device) throw new Error("Unknown device");
   const build = await checkBuild(options.build_dir);
@@ -155,7 +156,7 @@ export async function createContext(browser, options) {
       const request = route.request();
       const url = new URL(request.url());
       const method = request.method();
-      if (url.origin !== origin || (method !== "GET" && method !== "PATCH")) {
+      if (url.origin !== appOrigin || (method !== "GET" && method !== "PATCH")) {
         diagnostics.denied += 1;
         await route.abort("blockedbyclient");
         return;
@@ -241,7 +242,7 @@ export async function createContext(browser, options) {
     page.on("pageerror", () => { diagnostics.pageErrors += 1; });
     page.on("console", (message) => {
       if (message.type() === "error" &&
-          !(message.location().url === origin + "/api/profile" && (options.failSaves || options.failLoads || options.expectedFixtureErrors))) {
+          !(message.location().url === appOrigin + "/api/profile" && (options.failSaves || options.failLoads || options.expectedFixtureErrors))) {
         diagnostics.unexpectedConsole += 1;
       }
     });
@@ -254,7 +255,7 @@ export async function createContext(browser, options) {
       readFixture: () => ({ ...fixture }),
       async open(path = "/") {
         if (!routes.has(path.split("?")[0])) throw new Error("Unknown start path");
-        await page.goto(origin + path, { waitUntil: "domcontentloaded" });
+        await page.goto(appOrigin + path, { waitUntil: "domcontentloaded" });
         await page.locator("main[data-screen]").waitFor();
       },
       async capture(name) {

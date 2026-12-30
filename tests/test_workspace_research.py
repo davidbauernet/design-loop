@@ -72,7 +72,7 @@ def tested(tmp_path):
         root=tmp_path,
         study=study,
         config=cfg,
-        iteration={"number": 1},
+        iteration={"number": 1, "parent": None},
         read=lambda kind, key: docs[(kind, key)],
         doc=lambda kind: {"id": "fidelity-ref"},
         panel=lambda iteration: panel,

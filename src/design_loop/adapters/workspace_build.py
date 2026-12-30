@@ -7,7 +7,7 @@ import os
 import platform
 import stat
 import subprocess
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -16,8 +16,11 @@ from ..storage import ConflictError
 from . import build
 from . import penny_workspace as penny
 
-MARKER = "design-loop/candidate.json"
-REF_PREFIX = "refs/design-loop/candidates/"
+MARKER = penny.CANDIDATE_MARKER
+REF_PREFIX = penny.CANDIDATE_PREFIX
+# SHA-256 of the reviewed Phase 4 fixture's path -> SHA-256 inventory. A
+# descendant must never compile new host code, even if the template changes.
+REVIEWED_SOURCE = "faa75a207132a963676d8941fdea49196afb8c1ca562ac5b36b2ac57d17832f4"
 MAX_MANIFEST_BYTES = 1024 * 1024
 FILES = {
     "dist",
@@ -83,7 +86,7 @@ def _paths(root: Path, folder: Path) -> tuple[Path, Path]:
 
 def _base(root: Path, commit: str) -> Path:
     repo = penny.verify_base(root, commit)
-    if build._git_ref(repo, penny.REF) != commit:
+    if build._git_ref(repo, penny.LEGACY_REF) == commit:
         raise ConflictError("workspace is not the expanded Edit Profile fixture")
     return repo
 
@@ -149,7 +152,33 @@ def _materialize(repo: Path, commit: str, work: Path) -> dict[str, str]:
     return fingerprints
 
 
-def _environment(work: Path, fault: str) -> dict:
+def _dependency_digest(dependencies: Path) -> str:
+    """Hash installed bytes and the relative executable links created by npm."""
+    if dependencies.is_symlink() or not dependencies.is_dir():
+        raise ConflictError("expected a regular dependency directory")
+    inventory = {}
+    for path in dependencies.rglob("*"):
+        mode = path.lstat().st_mode
+        name = path.relative_to(dependencies).as_posix()
+        if stat.S_ISREG(mode):
+            with path.open("rb") as stream:
+                inventory[name] = file_digest(stream, "sha256").hexdigest()
+        elif stat.S_ISLNK(mode):
+            target = path.readlink()
+            if (
+                path.parent.name != ".bin"
+                or target.is_absolute()
+                or not path.resolve(strict=True).is_relative_to(dependencies)
+                or not path.is_file()
+            ):
+                raise ConflictError("unsafe installed dependency link")
+            inventory[name] = {"link": target.as_posix()}
+        elif not stat.S_ISDIR(mode):
+            raise ConflictError("unsupported installed dependency entry")
+    return _digest(_json(inventory))
+
+
+def _environment(work: Path, fault: str, edition: int) -> dict:
     dependencies = build.TEMPLATE / "node_modules"
     if (
         not (dependencies / "typescript/bin/tsc").is_file()
@@ -174,7 +203,8 @@ def _environment(work: Path, fault: str) -> dict:
         "node": build.execute(["node", "--version"], work),
         "npm": build.execute(["npm", "--version"], work),
         "installed_lock_digest": _digest(_json(installed)),
-        "settings": {"PENNY_VERSION": "1", "PENNY_FAULT": fault},
+        "dependency_digest": _dependency_digest(dependencies),
+        "settings": {"PENNY_VERSION": str(edition), "PENNY_FAULT": fault},
     }
 
 
@@ -207,7 +237,7 @@ def _compile(work: Path, scratch: Path, environment: dict) -> None:
     )
 
 
-def _product(source: dict, inputs: dict, fixture: str) -> str:
+def _product(source: dict, inputs: dict, fixture: str, edition: int = 1) -> str:
     relevant = {
         name: digest
         for name, digest in source.items()
@@ -221,7 +251,10 @@ def _product(source: dict, inputs: dict, fixture: str) -> str:
                 "fixture": fixture,
                 "design": inputs["design_digest"],
                 "interactions": spec.get("interactions", spec),
-                "settings": {"PENNY_VERSION": "1", "PENNY_FAULT": inputs["fault"]},
+                "settings": {
+                    "PENNY_VERSION": str(edition),
+                    "PENNY_FAULT": inputs["fault"],
+                },
             }
         )
     )
@@ -230,6 +263,20 @@ def _product(source: dict, inputs: dict, fixture: str) -> str:
 def _receipt(metadata: dict, commit: str) -> dict:
     out = metadata | {"commit": commit}
     return out | {"candidate_digest": _digest(_json(out))}
+
+
+def candidate_edition(folder: Path, info: dict) -> int:
+    """Read the actual compiler setting from the sealed build environment."""
+    data = _read(folder / "environment.json")
+    if _digest(data) != info["environment_digest"]:
+        raise ConflictError("candidate environment.json has changed")
+    environment = json.loads(data)
+    if environment.get("dependency_digest") != info.get("dependency_digest"):
+        raise ConflictError("candidate dependency digest differs from the environment")
+    version = environment["settings"]["PENNY_VERSION"]
+    if version not in ("1", "2"):
+        raise ConflictError("unsupported Penny candidate edition")
+    return int(version)
 
 
 def _commit(repo: Path, scratch: Path, metadata: dict) -> str:
@@ -340,10 +387,13 @@ def _verify(
         for name, key in (
             ("package-lock.json", "lock_digest"),
             ("account.json", "fixture_digest"),
-            ("environment.json", "environment_digest"),
         ):
             if _digest(_read(folder / name)) != info[key]:
                 raise ConflictError(f"candidate {name} has changed")
+        if candidate_edition(folder, info) != penny.edition(
+            repo.parent, info["base_commit"]
+        ):
+            raise ConflictError("candidate edition differs from its approved source")
         for name, key in (("dist", "build_digest"), ("reference", "reference_digest")):
             inventory = build.checksums(folder / name)
             if not inventory or _digest(_json(inventory)) != info[key]:
@@ -442,7 +492,8 @@ def build_candidate(
         info = json.loads(_read(folder / "candidate.json"))
         _publish(repo, folder, info, inputs)
         return info
-    if penny.pin(root, expanded=True) != base_commit:
+    revision = build._git_ref(repo, penny.REF) != base_commit
+    if not revision and penny.pin(root, expanded=True) != base_commit:
         raise ConflictError("workspace is not the authorized Edit Profile fixture")
     _verify_repair(repo, inputs)
     folder.parent.mkdir(parents=True, exist_ok=True)
@@ -452,13 +503,37 @@ def build_candidate(
         work, staged = scratch / "source", scratch / "candidate"
         staged.mkdir()
         source = _materialize(repo, base_commit, work)
-        environment = _environment(work, fault)
+        if revision:
+            inherited = {
+                k: v for k, v in source.items() if not k.startswith("reference/v2/")
+            }
+            if _digest(_json(inherited)) != REVIEWED_SOURCE:
+                raise ConflictError(
+                    "child source differs from the reviewed Penny fixture"
+                )
+        edition = penny.edition(root, base_commit)
+        environment = _environment(work, fault, edition)
+        if revision:
+            parent = json.loads(_blob(repo, f"{base_commit}^:{MARKER}"))
+            # Phase 4 markers predate this field. Their npm lock and installed
+            # inventory checks still run above, and the child pins the cache.
+            if "dependency_digest" in parent and (
+                parent["dependency_digest"] != environment.get("dependency_digest")
+            ):
+                raise ConflictError(
+                    "installed dependencies differ from the archived parent"
+                )
         penny.export_references(root, base_commit, staged / "reference")
         build._pin_file(work / "package-lock.json", staged / "package-lock.json")
         build._pin_file(work / "reference/account.json", staged / "account.json")
         (staged / "inputs.json").write_bytes(_json(inputs))
         (staged / "environment.json").write_bytes(_json(environment))
         _compile(work, scratch, environment)
+        if "dependency_digest" in environment and (
+            _dependency_digest(build.TEMPLATE / "node_modules")
+            != environment["dependency_digest"]
+        ):
+            raise ConflictError("installed dependencies changed during compilation")
         if not (work / "dist/index.html").is_file():
             raise ConflictError("production bundle has no entry point")
         build._pin_directory(work / "dist", staged / "dist")
@@ -474,8 +549,10 @@ def build_candidate(
             "reference_digest": _digest(_json(build.checksums(staged / "reference"))),
             "build_digest": _digest(_json(build.checksums(staged / "dist"))),
             "environment_digest": _digest(_json(environment)),
-            "product_digest": _product(source, inputs, fixture_digest),
+            "product_digest": _product(source, inputs, fixture_digest, edition),
         }
+        if "dependency_digest" in environment:
+            metadata["dependency_digest"] = environment["dependency_digest"]
         info = _receipt(metadata, _commit(repo, scratch, metadata))
         (staged / "candidate.json").write_bytes(_json(info))
         _verify(repo, staged, info, expected=inputs, require_ref=False)

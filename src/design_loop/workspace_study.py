@@ -2,7 +2,7 @@
 
 import json
 
-from . import evaluation, models, pilot, release, research
+from . import evaluation, models, pilot, release, research, workspace_history
 from .adapters import workspace_build
 from .storage import ConflictError, IntegrityError, new_id
 
@@ -163,6 +163,8 @@ def synthesize(c):
 
     def save():
         c.put("study_report", c.iid, report, "researcher")
+        if retest := workspace_history.retest(c, report):
+            c.put("retest", c.iid, retest)
         c.put("findings", c.iid, findings, "researcher")
         c.put("feedback", c.iid, {"threads": [], "dispositions": [], "briefs": []})
 
@@ -219,6 +221,15 @@ def summary(c):
     if not result:
         return None
     scores = result["scores"]["overall"]
+    # Preview the ranking cheaply. Approval and selection reverify each archive.
+    candidates = {
+        row["id"]: c.read("study_report", row["id"])
+        for row in c.db.execute(
+            "SELECT id FROM iterations WHERE run=? AND state='frozen' AND id<>? ORDER BY number",
+            (c.rid, c.iid),
+        )
+    }
+    candidates[c.iid] = result
     board = c.read("board", c.iid) if board_current(c) else None
     return {
         "build_ref": result["build_ref"],
@@ -232,6 +243,11 @@ def summary(c):
         "missing": scores["missing"],
         "findings": [f["id"] for f in c.read("findings", c.iid)],
         "review_id": c.doc("feedback")["id"],
+        "review_revision": c.doc("feedback")["rev"],
+        "retest": c.read("retest", c.iid),
+        "comparisons": result["comparisons"],
+        "qualifies": result["qualifies"],
+        "ranking": workspace_history.rank(candidates),
         "index": board["index"] if board else None,
     }
 
@@ -244,6 +260,8 @@ def audit(c):
     report, findings = workspace_research.synthesize(
         c, panel, receipts, folder(c) / "reports"
     )
+    if workspace_history.retest(c, report) != c.read("retest", c.iid):
+        raise IntegrityError("retest differs from the approved revision")
     if report != evaluation.RoundReport.model_validate(
         c.read("study_report", c.iid)
     ) or findings != c.read("findings", c.iid):

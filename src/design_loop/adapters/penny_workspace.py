@@ -1,6 +1,7 @@
 """Register the trusted offline snapshot outside the controller source repository."""
 
 import json
+import re
 import shutil
 import subprocess
 from hashlib import sha256
@@ -12,14 +13,18 @@ from ..canvas import CanvasManifest, read_manifest
 from ..config import default_devices
 from ..penny_frames import PREVIEWS
 from ..storage import ConflictError
-from .build import ROOT, TEMPLATE, _git, _git_ref, checksums, clean_env
+from .build import HEX, ROOT, TEMPLATE, _git, _git_ref, checksums, clean_env
 
 SOURCE = "fixture:penny"
 REF = "refs/heads/fixtures/penny-edit-profile"
 LEGACY_REF = "refs/heads/fixtures/penny"
 CANVAS = ROOT / "examples/profile/design/canvas.json"
 EDIT_PROFILE_CANVAS = CANVAS.with_name("edit-profile.canvas.json")
-REFERENCE_DIR = "reference/v1"
+REVISION_PREFIX = "refs/design-loop/revisions/"
+CANDIDATE_PREFIX = "refs/design-loop/candidates/"
+CANDIDATE_MARKER = "design-loop/candidate.json"
+# The reviewed approval binds both the v2 manifest and every synthetic PNG.
+LABELS_APPROVAL = "6881bdc3029d399da74cd4c0401ed67a4a293a8004434ecbb3b978874dc38c23"
 
 
 def pin(root: Path, *, expanded: bool = True) -> str:
@@ -80,16 +85,119 @@ def pin(root: Path, *, expanded: bool = True) -> str:
         return commit
 
 
-def verify_base(root: Path, commit: str) -> Path:
+def _repository(root: Path) -> Path:
     repo = root / "repository"
     if (
         not (repo / ".git").is_dir()
         or repo.is_symlink()
         or (repo / ".git").is_symlink()
-        or commit not in (_git_ref(repo, REF), _git_ref(repo, LEGACY_REF))
     ):
         raise ConflictError("workspace base changed")
     return repo
+
+
+def verify_base(root: Path, commit: str) -> Path:
+    repo = _repository(root)
+    refs = _git(
+        repo, "for-each-ref", "--format=%(objectname)", REF, LEGACY_REF, REVISION_PREFIX
+    )
+    if not HEX.fullmatch(commit) or commit not in refs.splitlines():
+        raise ConflictError("workspace base changed")
+    return repo
+
+
+def _edition(repo: Path, commit: str) -> int:
+    # Only an approved labels revision adds v2. Further forks inherit that tree.
+    labels = _git(repo, "--no-replace-objects", "ls-tree", commit, "reference/v2")
+    return 2 if labels else 1
+
+
+def edition(root: Path, commit: str) -> int:
+    return _edition(verify_base(root, commit), commit)
+
+
+def _stage_labels(git, previous: str | None):
+    """A retried revision uses its own assets, even after the host changes."""
+    directory = TEMPLATE / "reference/v2"
+    if previous:
+        git("read-tree", "--prefix=reference/v2/", f"{previous}:reference/v2")
+        return
+    for name in checksums(directory):
+        oid = git("hash-object", "--no-filters", "-w", str(directory / name))
+        git("update-index", "--add", "--cacheinfo", f"100644,{oid},reference/v2/{name}")
+
+
+def revise(root: Path, parent_commit: str, iteration_id: str, change: str) -> str:
+    """Stage a deterministic child of the verified archive without checking it out."""
+    if not HEX.fullmatch(parent_commit) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,128}", iteration_id
+    ):
+        raise ValueError("invalid Penny revision identity")
+    if change not in {"labels", "unchanged"}:
+        raise ValueError("unsupported Penny revision")
+    repo = _repository(root)
+    marker = json.loads(_blob(repo, parent_commit, CANDIDATE_MARKER))
+    base = marker["base_commit"]
+    verify_base(root, base)
+    if (
+        _git_ref(repo, LEGACY_REF) == base
+        or marker["fault"]
+        or marker["candidate_ref"] != CANDIDATE_PREFIX + marker["inputs_digest"]
+        or _git_ref(repo, marker["candidate_ref"]) != parent_commit
+        or _git(
+            repo,
+            "--no-replace-objects",
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            base,
+            parent_commit,
+        )
+        != CANDIDATE_MARKER
+    ):
+        raise ConflictError("revision requires the verified Penny candidate")
+    version = _edition(repo, base)
+    if change == "labels" and version != 1:
+        raise ConflictError("the clearer labels are already applied")
+    ref = REVISION_PREFIX + iteration_id
+    previous = _git_ref(repo, ref)
+    message = f"Penny {change} revision for {iteration_id}"
+    if previous:
+        identity = _git(
+            repo, "--no-replace-objects", "show", "-s", "--format=%P%n%s", previous
+        )
+        if identity != f"{parent_commit}\n{message}":
+            raise ConflictError("iteration already has a different revision")
+    with TemporaryDirectory(dir=root) as temp:
+        env = clean_env() | {
+            "GIT_INDEX_FILE": str(Path(temp).resolve() / "index"),
+            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+            "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+        }
+
+        def git(*args):
+            return _git(repo, "--no-replace-objects", *args, env=env)
+
+        git("read-tree", parent_commit)
+        git("update-index", "--force-remove", CANDIDATE_MARKER)
+        if change == "labels":
+            version = 2
+            _stage_labels(git, previous)
+        commit = git(
+            "commit-tree", git("write-tree"), "-p", parent_commit, "-m", message
+        )
+        _approved_references(repo, commit, version)
+        if previous:
+            if previous != commit:
+                raise ConflictError("iteration revision has changed")
+            return previous
+        try:
+            git("update-ref", ref, commit, "0" * len(commit))
+        except RuntimeError:
+            if _git_ref(repo, ref) != commit:
+                raise
+        return commit
 
 
 def _blob(repo: Path, commit: str, path: str) -> bytes:
@@ -110,11 +218,14 @@ def read_blob(root: Path, commit: str, path: str) -> bytes:
     return _blob(verify_base(root, commit), commit, path)
 
 
-def _approved_references(repo: Path, commit: str):
+def _approved_references(repo: Path, commit: str, version: int):
+    directory = f"reference/v{version}"
     assets = {
-        name: _blob(repo, commit, f"{REFERENCE_DIR}/{name}")
+        name: _blob(repo, commit, f"{directory}/{name}")
         for name in ("manifest.json", "approval.json")
     }
+    if version == 2 and sha256(assets["approval.json"]).hexdigest() != LABELS_APPROVAL:
+        raise ConflictError("unreviewed labels revision")
     approval = json.loads(assets["approval.json"])
     inventory = json.loads(assets["manifest.json"])
     if (
@@ -124,7 +235,7 @@ def _approved_references(repo: Path, commit: str):
         or sha256(assets["manifest.json"]).hexdigest()
         != approval.get("manifest_sha256")
         or inventory.get("fixture") != "penny-offline-rendered-reference"
-        or inventory.get("version") != 1
+        or inventory.get("version") != version
     ):
         raise ConflictError("fixture reference approval mismatch")
     devices = default_devices()
@@ -140,7 +251,7 @@ def _approved_references(repo: Path, commit: str):
             name = f"{device}-{screen}.png"
             if screens[screen]["image"] != name or not screens[screen]["rects"]:
                 raise ConflictError(f"invalid image or element mapping for {name}")
-            image = _blob(repo, commit, f"{REFERENCE_DIR}/{name}")
+            image = _blob(repo, commit, f"{directory}/{name}")
             if (
                 image[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
                 or len(image) < 24
@@ -151,6 +262,17 @@ def _approved_references(repo: Path, commit: str):
             assets[name] = image
     if set(approval["images"]) != set(assets) - {"manifest.json", "approval.json"}:
         raise ConflictError("approved image inventory differs from pinned references")
+    if version == 2:
+        names = _git(
+            repo,
+            "--no-replace-objects",
+            "ls-tree",
+            "--name-only",
+            "-r",
+            f"{commit}:{directory}",
+        )
+        if set(names.splitlines()) != set(assets):
+            raise ConflictError("unexpected files in approved labels revision")
     return approval, inventory, assets
 
 
@@ -160,11 +282,12 @@ def snapshot(root: Path, commit: str):
     manifest = CanvasManifest.model_validate_json(
         _blob(repo, commit, "design/canvas.json")
     )
-    approval, inventory, _ = _approved_references(repo, commit)
+    version = _edition(repo, commit)
+    approval, inventory, _ = _approved_references(repo, commit, version)
     pairs = [(frame.device, frame.preview.reference) for frame in manifest.frames]
     expected = (
         [preview.reference for preview in PREVIEWS]
-        if _git_ref(repo, REF) == commit
+        if _git_ref(repo, LEGACY_REF) != commit
         else ["overview"]
     )
     if len(pairs) != len(set(pairs)) or set(pairs) != {
@@ -180,7 +303,7 @@ def snapshot(root: Path, commit: str):
         name = item["image"]
         references[frame.id] = {
             "commit": commit,
-            "path": f"{REFERENCE_DIR}/{name}",
+            "path": f"reference/v{version}/{name}",
             "sha256": approval["images"][name],
             "elements": item["rects"],
         }
@@ -190,7 +313,7 @@ def snapshot(root: Path, commit: str):
 def export_references(root: Path, commit: str, destination: Path) -> Path:
     """Materialize the checked approval, manifest and images in a fresh directory."""
     repo = verify_base(root, commit)
-    _, _, assets = _approved_references(repo, commit)
+    _, _, assets = _approved_references(repo, commit, _edition(repo, commit))
     destination.mkdir(mode=0o700)
     for name, data in assets.items():
         with (destination / name).open("xb") as stream:

@@ -76,7 +76,7 @@ function pauseFixtureRequest(page, method) {
   };
 }
 
-async function prepareScreen(runtime, screen) {
+export async function prepareScreen(runtime, screen) {
   const { page } = runtime;
   let pause;
   try {

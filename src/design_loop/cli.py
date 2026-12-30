@@ -22,6 +22,18 @@ READS = {"status", "inbox", "report", "verify"}
 def parser():
     base = argparse.ArgumentParser(prog="design-loop")
     commands = base.add_subparsers(dest="cmd", required=True)
+    archive = commands.add_parser("archive", help="inspect frozen workspace iterations")
+    views = archive.add_subparsers(dest="view", required=True)
+    for view in ("list", "show", "compare", "play"):
+        sub = views.add_parser(view)
+        sub.add_argument("project" if view == "list" else "iteration")
+        sub.add_argument("--json", action="store_true")
+        if view == "compare":
+            sub.add_argument("other")
+        if view == "play":
+            sub.add_argument("--frame", required=True)
+        if view in ("show", "play"):
+            sub.add_argument("--interactive", action="store_true")
     schema = commands.add_parser("schema", help="export workspace JSON schemas")
     schema.add_argument("name", nargs="?")
     schema.add_argument("--json", action="store_true")
@@ -147,6 +159,10 @@ def parser():
         if name == "review":
             p.add_argument("--action", required=True)
             p.add_argument("--direction")
+            p.add_argument("--target-revision", type=int)
+            p.add_argument("--change", choices=["labels"])
+            p.add_argument("--thread")
+            p.add_argument("--candidate")
             p.add_argument(
                 "--protect",
                 action="append",
@@ -303,18 +319,23 @@ def project_dir(base, name):
     return root
 
 
-def locate(base, rid):
+def locate(base, rid, *, iteration=False):
     UUID(rid)
     for path in base.glob("*/ledger.sqlite"):
         if path.is_symlink() or path.parent.is_symlink():
             continue
         conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
         try:
-            if conn.execute("SELECT 1 FROM runs WHERE id=?", (rid,)).fetchone():
+            if conn.execute(
+                "SELECT 1 FROM iterations WHERE id=?"
+                if iteration
+                else "SELECT 1 FROM runs WHERE id=?",
+                (rid,),
+            ).fetchone():
                 return path.parent
         finally:
             conn.close()
-    raise ValueError("unknown run")
+    raise ValueError("unknown iteration" if iteration else "unknown run")
 
 
 def dispatch(args):
@@ -337,6 +358,18 @@ def dispatch(args):
         return doctor(args.live, args.probe_model, args.proof_run)
     base = Path(os.environ.get("DESIGN_LOOP_PROJECTS", "projects")).resolve()
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if cmd == "archive":
+        from . import workspace_cli
+
+        root = (
+            project_dir(base, args.project)
+            if args.view == "list"
+            else locate(base, args.iteration, iteration=True)
+        )
+        if not (root / "ledger.sqlite").is_file():
+            raise ValueError("unknown project")
+        with Ledger(root) as ledger:
+            return workspace_cli.archive(args, ledger), 0
     root = (
         project_dir(base, args.project)
         if cmd in ("init", "start")
@@ -375,7 +408,14 @@ def dispatch(args):
         if cmd == "start":
             saved_project = json.loads((root / "project.json").read_text())
             use_workspace = (
-                args.source_ref is not None
+                (
+                    args.from_iteration
+                    and ledger.conn.execute(
+                        "SELECT 1 FROM iterations i JOIN runs r ON i.run=r.id WHERE i.id=? AND r.workflow_version=3",
+                        (args.from_iteration,),
+                    ).fetchone()
+                )
+                or args.source_ref is not None
                 or args.sandbox_jobs
                 or "source_ref" in saved_project["brief"]["product"]
             )
@@ -417,6 +457,10 @@ def dispatch(args):
             for k, v in vars(args).items()
             if k not in ("cmd", "request_id", "expected_revision", "run_id", "json")
         }
+        if cmd == "review":
+            for key in ("target_revision", "thread", "change", "candidate"):
+                if data.pop(key) is not None:
+                    raise ValueError("workspace review options require a workspace run")
         if "file" in data:
             data["file"] = json.loads(Path(data["file"]).read_text())
         if cmd == "start":

@@ -11,7 +11,15 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import contracts, job_cli, penny_design, release, workspace_qa, workspace_study
+from . import (
+    contracts,
+    job_cli,
+    penny_design,
+    release,
+    workspace_history,
+    workspace_qa,
+    workspace_study,
+)
 from .adapters import agents, authoring, build
 from .adapters import penny_workspace as penny
 from .canvas import CanvasManifest, layout_digest
@@ -60,10 +68,13 @@ def create(ledger, pid, token, request, inputs):
 
     brief, cfg, study = inputs["brief"], inputs["cfg"], inputs["study"]
 
+    parent = inputs.get("from_iteration")
+
     def initialize(db, _):
         rid, branch = new_id(), new_id()
         db.execute(
-            "INSERT INTO branches VALUES(?,?,?,NULL,NULL)", (branch, pid, cfg.branch)
+            "INSERT INTO branches(id,project,name,origin) VALUES(?,?,?,?)",
+            (branch, pid, cfg.branch, parent),
         )
         db.execute(
             """INSERT INTO runs(id,branch,mode,phase,status,config,updated,workflow_version)
@@ -71,7 +82,7 @@ def create(ledger, pid, token, request, inputs):
             (rid, branch, cfg.mode, cfg.model_dump_json(), ledger.now()),
         )
         iid = ledger.reserve_iteration(
-            db, rid, source_ref=penny.SOURCE, base_commit=commit
+            db, rid, parent=parent, source_ref=penny.SOURCE, base_commit=commit
         )
         for kind, obj in (
             ("brief", brief),
@@ -103,7 +114,16 @@ def create(ledger, pid, token, request, inputs):
         raise ConflictError(
             f"branch already has run {existing['id']}. Inspect its status or use --branch"
         )
-    commit = penny.pin(ledger.root, expanded=True)
+    if parent:
+        from .workspace_archive import load
+
+        archive = load(ledger, parent)
+        commit = archive["commit"]
+        source = Workspace(ledger, archive["run_id"], pid)
+        if source.sandboxed and not inputs["sandbox_jobs"]:
+            raise ConflictError("fork requires --sandbox-jobs like its parent")
+    else:
+        commit = penny.pin(ledger.root, expanded=True)
     return ledger.mutate(**identity, token=token, apply=initialize)["run_id"]
 
 
@@ -123,6 +143,12 @@ class Workspace(RunContext):
     def sandboxed(self):
         return self.read("execution", "initial")["sandbox_jobs"]
 
+    @property
+    def source_commit(self):
+        return self.read("revision", self.iid, {}).get(
+            "source_commit", self.iteration["base_commit"]
+        )
+
     def doc(self, kind):
         row = self.ledger.latest_document(self.rid, kind, self.iid)
         if not row or row["iteration"] != self.iid:
@@ -133,11 +159,11 @@ class Workspace(RunContext):
         canvas = self.doc("canvas")
         manifest = CanvasManifest.model_validate_json(canvas["body"])
         design = contracts.DesignManifest(
-            commit=self.iteration["base_commit"],
+            commit=self.source_commit,
             canvas_ref=canvas["id"],
             layout_digest=layout_digest(manifest),
             design_digest=release.design_digest(
-                self.root, self.iteration["base_commit"], manifest
+                self.root, self.source_commit, manifest
             ),
             inventory_ref=self.doc("inventory")["id"],
             element_map_ref=self.doc("element_map")["id"],
@@ -151,14 +177,18 @@ class Workspace(RunContext):
         return self.put("design", self.iid, design)
 
     def prepare(self):
-        manifest, approval, references = penny.snapshot(
-            self.root, self.iteration["base_commit"]
+        revision = (
+            workspace_history.materialize(self) if self.iteration["parent"] else None
         )
+        source = revision["source_commit"] if revision else self.source_commit
+        manifest, approval, references = penny.snapshot(self.root, source)
         if self.sandboxed:
             authoring.require(build.TEMPLATE / "node_modules")
 
         def activate():
             self.ledger.activate_workspace(self.db, self.rid, self.iid, new_id())
+            if revision:
+                self.put("revision", self.iid, revision)
             self.put("canvas", self.iid, manifest)
             self.put("approval", self.iid, approval)
             self.put("inventory", self.iid, manifest.frames)
@@ -262,7 +292,7 @@ class Workspace(RunContext):
             or not self.ledger._owns_job(job, channel.role, channel.attempt)
         ):
             raise LeaseError("expired job or changed base")
-        penny.verify_base(self.root, self.iteration["base_commit"])
+        penny.verify_base(self.root, self.source_commit)
 
     def overview(self):
         body = self.read("spec", self.iid)
@@ -301,7 +331,7 @@ class Workspace(RunContext):
             or self.run["status"] != "RUNNING"
         ):
             raise ConflictError("no active clarification")
-        penny.verify_base(self.root, self.iteration["base_commit"])
+        penny.verify_base(self.root, self.source_commit)
         question = self.read("question", self.iid)
         answer = Decision.model_validate(document, strict=True)
         if key != question["key"] or answer.destination not in question["alternatives"]:
@@ -464,6 +494,22 @@ class Workspace(RunContext):
                 )
             elif phase == "PREPARING_WORKSPACE":
                 self.prepare()
+            elif phase == "FINALIZING":
+                workspace_history.finalize(self)
+            elif phase == "VALIDATING":
+                break
+            elif phase == "AWAITING_CLARIFICATION" and self.read("revision", self.iid):
+                # This fixture revision preserves the entry paths. Rebind the
+                # existing decision to the new spec through a fresh job.
+                prior = self.read("revision", self.iid)["resolution"]
+                channel = self.claim()
+                request = self.execute(
+                    channel,
+                    designer_answer=Decision(
+                        destination=prior["decision"], rationale=prior["rationale"]
+                    ),
+                )
+                self.submit(channel, request, new_id())
             elif phase == "VERIFYING":
                 release.check_candidate(self)
             elif phase == "IMPLEMENTING" and self.read("release_plan", self.iid):
@@ -529,10 +575,14 @@ class Workspace(RunContext):
             )
         if active and run["phase"] == "SYNTHESIZING":
             actions.append("resume")
+        if run["phase"] == "FINALIZING" and actions:
+            actions = ["resume"]
         review = workspace_study.summary(self)
         if run["phase"] == "AWAITING_REVIEW" and review:
             if active:
-                actions.append("feedback" if review["index"] else "resume")
+                actions.extend(
+                    ["feedback", "review"] if review["index"] else ["resume"]
+                )
             pending.append({"key": "review", **review})
         receipt = self.read("qa_receipt", self.iid)
         released = self.read("release", self.iid)
@@ -552,6 +602,12 @@ class Workspace(RunContext):
             "artifact_paths": {"repository": str(self.root / "repository")},
             "source_ref": self.iteration["source_ref"],
             "base_commit": self.iteration["base_commit"],
+            "source_commit": self.source_commit,
+            "parent": self.iteration["parent"],
+            "iteration_number": self.iteration["number"],
+            "branch": self.config.branch,
+            "selection": self.read("selection", self.iid),
+            "revision_source": self.read("revision", self.iid),
             "execution": "sandboxed-fixture" if self.sandboxed else "scripted-fixture",
             "handoff": self.read("handoff", self.iid),
             "untrusted_dispatch_enabled": False,
@@ -563,6 +619,8 @@ class Workspace(RunContext):
                 return {}
             if cmd not in self.status()["next_actions"]:
                 raise ConflictError("operation unavailable at this checkpoint")
+            if cmd == "review":
+                return workspace_history.decide(self, data)
             if cmd == "study":
                 return workspace_study.begin(self, data["retry_drill"])
             if cmd == "feedback":
