@@ -32,7 +32,11 @@ def _tested(c):
 def begin(c, drill):
     if drill and not c.config.limits.session_retries:
         raise ConflictError("retry exercise requires an authorized retry")
-    if c.config.agent_adapter != "scripted" or c.read("study_dispatch", c.iid):
+    if (
+        c.config.agent_adapter != "scripted"
+        or c.read("study_dispatch", c.iid)
+        or c.read("inference_dispatch", c.iid)
+    ):
         raise ConflictError("expected a fresh scripted study")
     release.verify(c)
     panel = roster(c)

@@ -91,14 +91,27 @@ class ModelCall:
     response_id: str | None
 
 
-async def _sdk_call(role, payload, output_type, max_tokens, model):
+def model_for_role(role: str, *, model: str | None = None) -> str:
+    """Prefer an explicitly pinned model, then a role override, then the shared default."""
+    if role not in ROLES:
+        raise ValueError("unknown role")
+    if model is None:
+        model = os.getenv(
+            f"DESIGN_LOOP_{role.upper()}_MODEL", os.getenv("DESIGN_LOOP_MODEL")
+        )
+    if not model or not model.strip() or model != model.strip():
+        raise ValueError(f"configure a model for {role}")
+    return model
+
+
+async def _sdk_call(role, payload, output_type, max_tokens, model, *, version=1):
     from agents import Agent, ModelSettings, RunConfig, Runner
     from agents.models.openai_provider import OpenAIProvider
     from openai import AsyncOpenAI
 
     agent = Agent(
         name=role,
-        instructions=instructions(role),
+        instructions=instructions(role, version=version),
         tools=[],
         output_type=output_type,
         model=model,
@@ -135,7 +148,9 @@ async def _sdk_call(role, payload, output_type, max_tokens, model):
     )
 
 
-async def run_worker(role, packet, output_type, max_tokens=4096, *, model=None):
+async def run_worker(
+    role, packet, output_type, max_tokens=4096, *, model=None, version=1
+):
     """Run one bounded call and return typed output plus billable usage."""
     if role == "participant":
         payload = public_input(View.model_validate(packet))
@@ -144,7 +159,12 @@ async def run_worker(role, packet, output_type, max_tokens=4096, *, model=None):
         if len(payload.encode()) > MAX_TEXT_BYTES:
             raise ValueError("role packet exceeds its text limit")
     return await _sdk_call(
-        role, payload, output_type, max_tokens, model or os.environ["DESIGN_LOOP_MODEL"]
+        role,
+        payload,
+        output_type,
+        max_tokens,
+        model_for_role(role, model=model),
+        version=version,
     )
 
 

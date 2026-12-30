@@ -278,12 +278,50 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
     return collect_attempts(c, iid, panel, meta, out, kind, verify_release, worker)
 
 
+def check_assignment(c, iid, a, commit):
+    """Match a journaled session to its exact locked persona, task, device and build."""
+    assignment = c.db.execute(
+        """SELECT a.*,p.body AS persona_body,s.body AS scenario_body FROM assignments a
+           JOIN documents p ON a.persona=p.id AND p.logical_key=a.id AND p.kind='persona'
+           JOIN documents s ON a.scenario=s.id AND s.logical_key=a.id AND s.kind='scenario'
+           WHERE a.id=? AND p.run=? AND s.run=p.run
+             AND p.iteration=a.iteration AND s.iteration=a.iteration""",
+        (a.id, c.rid),
+    ).fetchone()
+    if assignment is None or (
+        assignment["iteration"],
+        assignment["build"],
+        assignment["cohort"],
+        assignment["device"],
+    ) != (iid, commit, a.cohort, a.device):
+        raise ValueError("browser dispatch does not match the locked assignment")
+    if (
+        models.Persona.model_validate_json(assignment["persona_body"]) != a.persona
+        or models.Scenario.model_validate_json(assignment["scenario_body"])
+        != a.scenario
+    ):
+        raise ValueError(
+            "browser dispatch persona or scenario differs from the locked assignment"
+        )
+
+
 def collect_attempts(
-    c, iid, panel, meta, out, kind, verify_release, worker, *, capture_interrupted=False
+    c,
+    iid,
+    panel,
+    meta,
+    out,
+    kind,
+    verify_release,
+    worker,
+    *,
+    capture_interrupted=False,
+    session_config=None,
 ):
     """Share the dispatch journal and evidence checks across trusted browser adapters."""
-    limits = c.config.limits
-    adapter = c.config.agent_adapter
+    cfg = session_config or c.config
+    limits = cfg.limits
+    adapter = cfg.agent_adapter
     verify_release()
 
     def expected(a, attempt, sid):
@@ -339,7 +377,7 @@ def collect_attempts(
                 raw,
                 binding,
                 out,
-                c.config,
+                cfg,
                 sealed=False,
                 capture_interrupted=capture_interrupted,
             )
@@ -363,7 +401,7 @@ def collect_attempts(
                 raw,
                 binding,
                 out,
-                c.config,
+                cfg,
                 sealed=False,
                 capture_interrupted=capture_interrupted,
             )
@@ -426,27 +464,7 @@ def collect_attempts(
 
     evidence = {}
     for a in panel:
-        assignment = c.db.execute(
-            """SELECT a.*,p.body AS persona_body,s.body AS scenario_body FROM assignments a
-               JOIN documents p ON a.persona=p.id JOIN documents s ON a.scenario=s.id
-               WHERE a.id=?""",
-            (a.id,),
-        ).fetchone()
-        if assignment is None or (
-            assignment["iteration"],
-            assignment["build"],
-            assignment["cohort"],
-            assignment["device"],
-        ) != (iid, meta["commit"], a.cohort, a.device):
-            raise ValueError("browser dispatch does not match the locked assignment")
-        if (
-            models.Persona.model_validate_json(assignment["persona_body"]) != a.persona
-            or models.Scenario.model_validate_json(assignment["scenario_body"])
-            != a.scenario
-        ):
-            raise ValueError(
-                "browser dispatch persona or scenario differs from the locked assignment"
-            )
+        check_assignment(c, iid, a, meta["commit"])
         rows = c.db.execute(
             """SELECT s.id,s.attempt,s.counted,d.body FROM sessions s
                LEFT JOIN documents d ON d.id=s.result WHERE s.assignment=? ORDER BY s.attempt""",
@@ -476,7 +494,7 @@ def collect_attempts(
                     receipt,
                     binding,
                     out,
-                    c.config,
+                    cfg,
                     capture_interrupted=capture_interrupted,
                 )
                 if attempt.counted != bool(row["counted"]):
@@ -484,6 +502,10 @@ def collect_attempts(
                         "attempt count disagrees with its validated evidence"
                     )
             evidence[a.id].append(receipt)
+
+    # A recovered one-shot approval can seal prior work but must never issue a call.
+    if worker is None:
+        return evidence
 
     def dispatch(assignments):
         issued = []

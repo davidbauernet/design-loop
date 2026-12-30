@@ -15,7 +15,7 @@ from .workspace_report import _esc, _items, _kpi, _label, _score, _table, anchor
 from .workspace_report_assets import STYLE
 
 
-def costs(c):
+def costs(c, *, session_cap=None):
     """Uncertain reservations still consume the cap. Reads must never settle them."""
     amounts = dict.fromkeys(("settled", "reserved", "unknown"), 0)
     for row in c.db.execute(
@@ -25,7 +25,7 @@ def costs(c):
         (c.rid,),
     ):
         amounts[row["status"]] = row["amount"]
-    cap = c.config.limits.cost_limit_usd
+    cap = c.config.limits.cost_limit_usd if session_cap is None else session_cap
     limit = None if cap is None else usd_to_microdollars(cap)
     remaining = None if limit is None else max(0, limit - sum(amounts.values()))
     return {"unit": "microdollars", **amounts, "limit": limit, "remaining": remaining}
@@ -57,12 +57,14 @@ def _history(c, iid, kind):
 class Views:
     """Only link to known review packets. Never accept external URLs or unsealed files."""
 
-    def __init__(self, c):
+    def __init__(self, c, *, trial=False):
         self.c = c
         self.links = {}
         self.scenes = {}
         self.limitations = [
-            "Synthetic fixture with mock accounts. No live model or human usability study was run.",
+            "One simulated participant using a mock account. No panel score, selection or holdout result."
+            if trial
+            else "Synthetic fixture with mock accounts. No live model or human usability study was run.",
             "Recorded charges cover ledger entries only. An uncapped run or zero settled cost does not imply free operation.",
         ]
 
@@ -410,15 +412,37 @@ def publish(c):
     ).fetchone()[0]
     elapsed = datetime.fromisoformat(c.run["updated"]) - datetime.fromisoformat(start)
     duration = str(max(elapsed, timedelta())).split(".")[0]
-    views = Views(c)
+    trial = status.get("inference")
+    views = Views(c, trial=bool(trial))
     rounds = "".join(views.round(row) for row in rows)
     result = views.outcome(status)
-    budget = costs(c)
+    budget = costs(c, session_cap=trial["cap_usd"] if trial else None)
+    session = None
+    if trial:
+        from . import release, workspace_inference
+
+        release.verify(c)
+        if workspace_inference.pending(c):
+            result = "<p>No sealed result. Recover the interrupted assignment before verification.</p>"
+        else:
+            session = workspace_inference.audit(c)
+            result = f"""<p>Attempt outcome · <b>{_esc(_label(session["outcome"]))}</b> ·
+            {_esc(session["actions"])} browser actions · {_esc(session["calls"])} recorded requests</p>"""
+        result += f"""<p>{_esc(trial["provider"])} · <code>{_esc(trial["model"])}</code></p>
+        <p>USD per million tokens · {_esc(trial["input_rate"])} input · {_esc(trial["output_rate"])} output</p>
+        <p>Participant prompt digest · <code>{_esc(trial["prompt_digest"])}</code></p>
+        <p>This checkpoint cannot start a scripted study or dispatch a second participant.</p>"""
     outcome = (status.get("selection") or c.read("coverage", c.iid, {}) or {}).get(
         "outcome"
     )
     if status["status"] == "CANCELLED":
         outcome = "cancelled"
+    elif trial:
+        outcome = (
+            "unscored participant"
+            if session and session["counted"]
+            else "incomplete participant"
+        )
     elif not outcome and status["status"] == "BLOCKED":
         outcome = "blocked"
     elif (
@@ -458,7 +482,7 @@ def publish(c):
     <div class="build"><span>Phase · checkpoint {status["revision"]}</span><b>{_esc(_label(status["phase"]))}</b></div></div>
     <div class="metrics">{kpis}</div>
     <section id="rounds"><p class="eyebrow">Design history</p><h2>Evidence &amp; decisions</h2>{rounds}</section>
-    <section id="outcome"><p class="eyebrow">Independent holdout</p><h2>Selection &amp; validation</h2>{result}</section>
+    <section id="outcome"><p class="eyebrow">{"Supervised inference" if trial else "Independent holdout"}</p><h2>{"One unscored participant" if trial else "Selection &amp; validation"}</h2>{result}</section>
     <section id="run"><p class="eyebrow">Controller ledger</p><h2>Run activity</h2>{_operation(c, status, budget)}
     <h3>Limitations</h3>{_items(limitations)}</section></main>
     <footer>Read-only pilot index · <a style="color:inherit" href="#main">Back to overview ↑</a></footer></body></html>"""
@@ -478,5 +502,6 @@ def publish(c):
         "revision": status["revision"],
         "outcome": outcome,
         "costs": budget,
+        **({"inference": trial, "participant": session} if trial else {}),
         "limitations": limitations,
     }

@@ -536,6 +536,12 @@ class Workspace(RunContext):
                 release.check_candidate(self)
             elif phase == "IMPLEMENTING" and self.read("release_plan", self.iid):
                 release.compile_candidate(self)
+            elif phase == "TESTING" and self.read("inference_dispatch", self.iid):
+                from . import workspace_inference
+
+                if workspace_inference.pending(self):
+                    workspace_inference.recover(self)
+                break
             elif phase == "TESTING" and self.read("study_dispatch", self.iid):
                 workspace_study.collect(self)
             elif (
@@ -613,7 +619,13 @@ class Workspace(RunContext):
             and run["phase"] in ("IMPLEMENTING", "VERIFYING")
         ):
             actions.append("resume" if plan else "build")
-        if active and run["phase"] == "TESTING":
+        trial = self.read("inference_dispatch", self.iid)
+        if active and run["phase"] == "TESTING" and trial:
+            from . import workspace_inference
+
+            if workspace_inference.pending(self):
+                actions.append("resume")
+        elif active and run["phase"] == "TESTING":
             actions.append(
                 "resume" if self.read("study_dispatch", self.iid) else "study"
             )
@@ -667,7 +679,7 @@ class Workspace(RunContext):
             actions.append("resume")
         receipt = self.read("qa_receipt", self.iid)
         released = self.read("release", self.iid)
-        return {
+        status = {
             "release": released,
             "research": review,
             "mode": self.config.mode,
@@ -700,6 +712,27 @@ class Workspace(RunContext):
             "handoff": self.read("handoff", self.iid),
             "untrusted_dispatch_enabled": False,
         }
+
+        if trial:
+            status["execution"] = "single-participant"
+            status["inference"] = {
+                key: trial[key]
+                for key in (
+                    "provider",
+                    "model",
+                    "prompt_digest",
+                    "assignment",
+                    "input_rate",
+                    "output_rate",
+                    "max_input",
+                )
+            } | {
+                "cap_usd": trial["limits"]["cost_limit_usd"],
+                "spent_microdollars": run["spent"],
+                "reserved_microdollars": run["reserved"],
+                "scored_study": False,
+            }
+        return status
 
     def command(self, cmd, data, request, expected):
         def apply(db, run):

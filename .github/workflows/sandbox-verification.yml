@@ -2,7 +2,7 @@ name: Sandbox verification
 
 on:
   push:
-    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review, phase5-archives, phase6a-validation, phase6-modes]
+    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review, phase5-archives, phase6a-validation, phase6-modes, phase7-inference]
   pull_request:
     paths:
       - .github/workflows/sandbox-verification.yml
@@ -12,6 +12,8 @@ on:
       - scripts/phase5.py
       - scripts/phase6a.py
       - scripts/phase6.py
+      - scripts/phase45.py
+      - scripts/fireworks-environment.sh
       - scripts/penny-frame-smoke.mjs
       - src/design_loop/**
       - tests/**
@@ -23,12 +25,63 @@ on:
       - requirements.lock
       - pyproject.toml
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Sandbox, read-only Fireworks check, or one billable participant
+        type: choice
+        default: sandbox
+        options: [sandbox, fireworks-auth, fireworks-session]
+      model:
+        description: Canonical serverless model ID (session only)
+        type: string
+      input_rate:
+        description: Approved USD per million uncached input tokens
+        type: string
+      output_rate:
+        description: Approved USD per million output tokens
+        type: string
+      cap_usd:
+        description: Maximum session spend in USD
+        type: string
+      approval:
+        description: Type BILL ONE SESSION to authorize a single paid dispatch
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  authenticate:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'davidbauernet/design-loop' &&
+      github.ref == 'refs/heads/phase7-inference' &&
+      (inputs.operation == 'fireworks-auth' ||
+       (inputs.operation == 'fireworks-session' && github.run_attempt == '1' &&
+        inputs.approval == 'BILL ONE SESSION'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: fireworks-inference
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the dedicated deployment branch policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fireworks-environment.sh
+      - name: Verify Fireworks federation and read the model catalog
+        run: python3 -I src/design_loop/adapters/fireworks_auth.py
+
   verify:
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
+      (inputs.operation == 'fireworks-session' && github.ref == 'refs/heads/phase7-inference' &&
+       github.run_attempt == '1' && inputs.approval == 'BILL ONE SESSION')
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -84,6 +137,16 @@ jobs:
             --setenv="HOME=$HOME" --setenv="PATH=/run/design-loop-ci:$PATH" \
             /bin/bash scripts/verify-sandbox.sh 2>&1 | tee test-results/phase1/run.log
 
+      - name: Transfer only the verified pre-study checkpoint
+        if: inputs.operation == 'fireworks-session'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: penny-release
+          path: test-results/penny-release/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Report sandbox policy denials
         if: failure()
         run: |
@@ -97,3 +160,61 @@ jobs:
           path: test-results/phase1/
           retention-days: 7
           if-no-files-found: warn
+
+  participant:
+    needs: [authenticate, verify]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'davidbauernet/design-loop' &&
+      github.ref == 'refs/heads/phase7-inference' &&
+      inputs.operation == 'fireworks-session' && inputs.approval == 'BILL ONE SESSION'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: fireworks-inference
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the dedicated deployment branch policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fireworks-environment.sh
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked controller and browser dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+          .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+          npm ci --ignore-scripts --prefix browser
+          browser/node_modules/.bin/playwright install chromium
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: penny-release
+          path: test-results/penny-release
+      - name: Verify current rates and run one supervised participant
+        env:
+          DESIGN_LOOP_MODEL: ${{ inputs.model }}
+          DESIGN_LOOP_INPUT_USD_PER_MILLION: ${{ inputs.input_rate }}
+          DESIGN_LOOP_OUTPUT_USD_PER_MILLION: ${{ inputs.output_rate }}
+          DESIGN_LOOP_CAP_USD: ${{ inputs.cap_usd }}
+          APPROVE_INFERENCE: ${{ inputs.approval }}
+        run: .venv/bin/python -I scripts/phase45.py --billable-session
+      - name: Preserve the private ledger and participant evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: participant-evidence
+          path: test-results/participant/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error

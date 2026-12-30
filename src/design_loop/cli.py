@@ -86,13 +86,18 @@ def parser():
                 action="store_true",
                 help="run trusted editor and sandbox proofs",
             )
+            mode.add_argument(
+                "--legacy-host",
+                action="store_true",
+                help="check the earlier file-based host and SDK workflow",
+            )
             p.add_argument(
                 "--probe-model",
                 action="store_true",
-                help="authorize a small billable vision call for live preflight",
+                help="authorize a small billable SDK vision call with --legacy-host",
             )
             p.add_argument(
-                "--proof-run", help="verify a completed host pilot in the local ledger"
+                "--proof-run", help="verify participant evidence from a restored run"
             )
         elif name == "init":
             p.add_argument("--project", required=True)
@@ -308,7 +313,9 @@ def doctor(live, probe_model=False, proof_run=None):
                 "supply --proof-run with a completed supervised disposable host copy"
             )
     elif probe_model or proof_run:
-        raise ValueError("live probes require --live")
+        raise ValueError(
+            "use --live for Truecanvas evidence or --legacy-host for the SDK probe"
+        )
     return {
         "ready": not blockers,
         "mode": "live" if live else "offline",
@@ -361,8 +368,27 @@ def dispatch(args):
         if args.probe_model or args.proof_run:
             raise ValueError("--phase1 cannot be combined with live probes")
         return phase1.doctor()
+    if cmd == "doctor" and args.live:
+        from . import workspace_live
+
+        if args.probe_model:
+            raise ValueError(
+                "use the approved manual workflow for Fireworks inference or --legacy-host for the SDK probe"
+            )
+        if not args.proof_run:
+            return workspace_live.doctor()
+        from .workspace import Workspace
+
+        base = Path(os.environ.get("DESIGN_LOOP_PROJECTS", "projects")).resolve()
+        with Ledger(locate(base, args.proof_run)) as ledger:
+            rid = args.proof_run
+            if ledger.get_run(rid)["workflow_version"] != 3:
+                raise ValueError("expected a Truecanvas workspace proof")
+            return workspace_live.doctor(
+                Workspace(ledger, rid, ledger.project_for_run(rid))
+            )
     if cmd == "doctor":
-        return doctor(args.live, args.probe_model, args.proof_run)
+        return doctor(args.legacy_host, args.probe_model, args.proof_run)
     base = Path(os.environ.get("DESIGN_LOOP_PROJECTS", "projects")).resolve()
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     if cmd == "archive":

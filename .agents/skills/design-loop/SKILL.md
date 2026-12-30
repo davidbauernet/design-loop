@@ -109,7 +109,7 @@ For a lost response, retry with the same request ID, revision and payload. Exit 
 
 ## Existing runs
 
-Continue a legacy run using its recorded inputs and the legacy commands in the operator guide. Preserve its original evidence and reuse the pinned prompt version. For a live legacy request, check `design-loop doctor --live`, report outstanding blockers, and follow the authorized supervised handoff. Keep participant materials blinded and settle uncertain effects before issuing another write.
+Continue a legacy run using its recorded inputs and the legacy commands in the operator guide. Preserve its original evidence and reuse the pinned prompt version. For a live legacy request, check `design-loop doctor --legacy-host`, report outstanding blockers, and follow the authorized supervised handoff. Keep participant materials blinded and settle uncertain effects before issuing another write.
 
 
 ## Present the evidence and record direction
@@ -124,3 +124,9 @@ design-loop index RUN_ID --json
 ```
 
 Keep the generated walkthrough and index local. Include the verified outcome, recorded and uncertain charges, exclusions and any missing isolation proof in the handoff.
+
+## Inspect a supervised Fireworks trial
+
+Read the Phase 7 runbook before any provider work. Use `design-loop doctor --live --json` for a nonbillable preflight. Fireworks identity is restricted to an approved manual GitHub Actions deployment. Keep ordinary workspace studies and validation scripted. Never change a deployment policy or request a paid session as part of verification.
+
+For a restored trial, inspect `status`, `verify`, `report --open-index-path` and `index` with the run ID. Report the provider, pinned model, outcome, cap, settled charges and any uncertain reservations. One blinded participant provides protocol evidence only. Resume can seal an interrupted attempt. It cannot start a new paid session.

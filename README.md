@@ -1,6 +1,6 @@
 # Design loop
 
-Run the [Phase 6 exercises](#phase-6-modes-and-review) to take the Truecanvas handoff through supervised review, revision, retesting, selection and independent validation, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
+For one supervised model participant, see [Phase 7](#phase-7-supervised-inference). Run the [Phase 6 exercises](#phase-6-modes-and-review) to take the Truecanvas handoff through supervised review, revision, retesting, selection and independent validation, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
 
 **Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
 
@@ -20,6 +20,12 @@ design-loop doctor --offline
 ```
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker uses the full Playwright Chromium build for headless QA to preserve fractional text widths. Install it with the command above. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
+
+## Phase 7 supervised inference
+
+The [Fireworks runbook](PHASE7.md) covers identity checks, model selection, cost approval and offline replay. Start with `design-loop doctor --live --json`. This verifies the Truecanvas editor, checks isolation and reports the current Fireworks configuration. Catalog verification requires an authorized GitHub Actions context. It never sends a model prompt. Local checks can therefore show a working editor alongside blocked identity or isolation. The separate Actions jobs check those capabilities on their own runners.
+
+Normal starts, studies and validation remain scripted for the Truecanvas fixture. Pushes and pull requests have no Fireworks identity permission. A separately approved manual workflow can use a **single** blinded development participant on an isolated copy of the verified release. Its checkpoint cannot start a panel, select a winner or use holdout profiles. Review the results with `status`, `report`, `verify` and `index`. Keep the project private.
 
 ## Phase 6 modes and review
 
@@ -246,7 +252,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 [Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller`, `phase3-edit-profile`, `phase4-research-review`, `phase5-archives` and `phase6a-validation` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
 
-Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the production and study summaries in `phase3.json` and `phase4.json` and the service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
+Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the production and study summaries in `phase3.json` and `phase4.json` and the service log. A missing controller or failed probe blocks verification. The sandbox job has read-only repository access. Only the separate manual Fireworks jobs request OIDC identity tokens.
 
 ## Try the pilot
 
@@ -302,9 +308,9 @@ Use `design-loop verify RUN_ID` to check the sealed files, Git tags, candidate i
 
 Run `design-loop purge-expired RUN_ID` for project-wide retention maintenance. The default 30-day clock starts at closure. The command records expiry before deleting eligible recording files and refreshes the history pages. Keep the private backups on an appropriate retention schedule too.
 
-## Supervised host workflow
+## Legacy file-based host workflow
 
-Use the approved Penny source, a designated disposable destination and a separate identity for each host role. Run `doctor --live` for a capability report. Without explicit `--probe-model` it sends no model request. The optional vision probe is billable. After a supervised disposable run, `doctor --live --probe-model --proof-run RUN_ID` checks that run's local evidence, model response, configured prices and isolation capability. A prior export alone cannot prove the current connector session is authenticated.
+Use the approved Penny source, a designated disposable destination and a separate identity for each host role. Run `doctor --legacy-host` for a capability report. Without explicit `--probe-model` it sends no model request. The optional vision probe is billable. After a supervised disposable run, `doctor --legacy-host --probe-model --proof-run RUN_ID` checks that run's local evidence, model response, configured prices and isolation capability. A prior export alone cannot prove the current connector session is authenticated.
 
 1. Configure `DESIGN_LOOP_MODEL`, `OPENAI_API_KEY`, `DESIGN_LOOP_MODEL_MAX_INPUT_TOKENS`, `DESIGN_LOOP_INPUT_USD_PER_MILLION` and `DESIGN_LOOP_OUTPUT_USD_PER_MILLION` through the operator environment. Set a cost cap in the project YAML. Calls with a cap require a bounded price estimate. `--offline --agent-adapter sdk` uses the local Penny design with **billable** participants. The default `--offline` run uses scripts.
 2. Supply `DESIGN_LOOP_PAPER_DESTINATION` before the capability job. Set `DESIGN_LOOP_PAPER_PROBE_SOURCE` only for an approved disposable whole-file probe. Initialize a separate project and start with `--mode supervised --source-file FILE_ID` and the study. Omit `--offline` for host work. The CLI coordinates authenticated connector operators. It has no direct connector login or unattended write path.
@@ -321,7 +327,7 @@ Untrusted source compilation requires Linux, bubblewrap and a delegated writable
 python -m pytest
 npm --prefix browser test
 DESIGN_LOOP_E2E=1 python -m pytest
-design-loop doctor --live
+design-loop doctor --legacy-host
 ```
 
 The last command reports blockers when live prerequisites remain unverified. It does not send prompts, expose keys or mutate the Paper workspace. See [the operator skill](.agents/skills/design-loop/SKILL.md) for review and handoff instructions.

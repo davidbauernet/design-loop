@@ -1,0 +1,148 @@
+"""Exercise the environment gate against a local GitHub CLI test double."""
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from design_loop.adapters import fireworks_auth as auth
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = "phase7-inference"
+PREVIOUS = {"id": 42, "name": "phase4.5-fireworks", "type": "branch"}
+CURRENT = PREVIOUS | {"name": TARGET}
+API = f"repos/{auth.REPOSITORY}/environments/{auth.ENVIRONMENT}"
+POLICIES = API + "/deployment-branch-policies"
+
+
+@pytest.fixture
+def invoke(tmp_path):
+    if not shutil.which("jq"):
+        pytest.skip("environment helper requires jq")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        """
+import json
+import sys
+from pathlib import Path
+state = Path("state.json")
+config = json.loads(state.read_text())
+args = sys.argv[1:]
+with open('calls', 'a') as log:
+    print(json.dumps(args), file=log)
+if '--method' in args:
+    if not config["unchanged"]:
+        config["policies"][0]["name"] = args[-1].split('=',1)[1]
+        state.write_text(json.dumps(config))
+elif args[-1].endswith('/deployment-branch-policies'):
+    print(json.dumps({"total_count": len(config["policies"]), "branch_policies": config["policies"]}))
+else:
+    print(json.dumps({"deployment_branch_policy": config["rule"],"protection_rules":[{"type":"required_reviewers"}]}))
+"""
+    )
+    gh.chmod(0o700)
+
+    def run(policies, *flags, unchanged=False, custom=True):
+        payload = {
+            "policies": policies,
+            "unchanged": unchanged,
+            "rule": {"protected_branches": False, "custom_branch_policies": custom},
+        }
+        (tmp_path / "state.json").write_text(json.dumps(payload))
+        result = subprocess.run(
+            ["bash", ROOT / "scripts/fireworks-environment.sh", *flags],
+            cwd=tmp_path,
+            check=False,
+            env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        calls = [json.loads(s) for s in (tmp_path / "calls").read_text().splitlines()]
+        return result, calls
+
+    return run
+
+
+def test_default_is_read_only(invoke):
+    result, calls = invoke([CURRENT])
+    assert result.returncode == 0 and TARGET in result.stdout
+    assert calls == [["api", API], ["api", POLICIES]]
+
+
+@pytest.mark.parametrize(
+    "policies",
+    [
+        [],
+        [PREVIOUS],
+        [CURRENT, PREVIOUS],
+        [CURRENT | {"type": "tag"}],
+        [CURRENT | {"name": "phase7-*"}],
+    ],
+)
+def test_environment_rejects_other_refs_without_changing_anything(invoke, policies):
+    result, calls = invoke(policies)
+    assert result.returncode != 0 and all("--method" not in args for args in calls)
+
+
+def test_migration_replaces_the_exact_policy_in_place_and_rechecks(invoke):
+    result, calls = invoke([PREVIOUS], "--migrate-from-phase45")
+    assert result.returncode == 0 and TARGET in result.stdout
+    reads = [["api", API], ["api", POLICIES]]
+    update = [
+        "api",
+        "--silent",
+        "--method",
+        "PUT",
+        POLICIES + "/42",
+        "-f",
+        f"name={TARGET}",
+    ]
+    assert calls == [*reads, update, *reads]
+
+
+def test_migration_detects_unsuccessful_update(invoke):
+    result, calls = invoke([PREVIOUS], "--migrate-from-phase45", unchanged=True)
+    assert result.returncode != 0 and len(calls) == 5
+
+
+@pytest.mark.parametrize(
+    "policies,custom",
+    [
+        ([PREVIOUS], False),
+        ([], True),
+        ([PREVIOUS, CURRENT], True),
+        ([PREVIOUS | {"id": "bad"}], True),
+        ([PREVIOUS | {"type": "tag"}], True),
+        ([CURRENT], True),
+    ],
+)
+def test_migration_writes_only_with_a_matching_single_policy(invoke, policies, custom):
+    result, calls = invoke(policies, "--migrate-from-phase45", custom=custom)
+    assert result.returncode != 0 and all("--method" not in args for args in calls)
+
+
+def test_phase7_push_runs_offline_checks_only():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
+    )
+    assert TARGET in workflow[True]["push"]["branches"]
+    assert auth.REF == f"refs/heads/{TARGET}"
+    jobs = workflow["jobs"]
+    assert "environment" not in jobs["verify"]
+    assert set(jobs) == {"authenticate", "verify", "participant"}
+    for name in ("authenticate", "participant"):
+        job = jobs[name]
+        assert job["environment"] == auth.ENVIRONMENT
+        assert "github.event_name == 'workflow_dispatch' &&" in job["if"]
+        assert f"github.ref == '{auth.REF}' &&" in job["if"]
+    script = (ROOT / "scripts/verify-sandbox.sh").read_text()
+    assert "--billable-session" not in script
+    assert script.index("phase45.py --prepare") < script.index("phase4.py --phase3")
+    for name in ("phase5.py", "phase6a.py", "phase6.py", "test_workspace_inference.py"):
+        assert name in script

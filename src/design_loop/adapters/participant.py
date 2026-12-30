@@ -10,6 +10,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -20,9 +21,12 @@ from .. import budgets
 from ..evaluation import FirstImpression, Interview
 from ..models import ParticipantAction
 from ..research import public_goal, public_profile
-from ..storage import LeaseError, Ledger
-from . import agents, build
+from ..storage import ConflictError, LeaseError, Ledger
+from . import agents, build, inference
 
+FORMAT_FEEDBACK = inference.FORMAT_FEEDBACK
+VIEWPORT_FEEDBACK = inference.VIEWPORT_FEEDBACK
+BROWSER_FEEDBACK = inference.BROWSER_FEEDBACK
 MAX_PROTOCOL_BYTES = 4_000_000
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -120,10 +124,32 @@ class BrowserSession:
         return response
 
 
-class Calls:
-    """Fence and account for each SDK call independently of the browser receipt."""
+@dataclass(frozen=True)
+class ModelSettings:
+    model: str
+    max_input: int
+    input_rate: str
+    output_rate: str
 
-    def __init__(self, ledger, run, job, limits, phase, token, project, deadline):
+
+class Calls:
+    """Fence and account for each model call independently of the browser receipt."""
+
+    def __init__(
+        self,
+        ledger,
+        run,
+        job,
+        limits,
+        phase,
+        token,
+        project,
+        deadline,
+        *,
+        provider: inference.InferenceProvider | None = None,
+        settings: ModelSettings | None = None,
+    ):
+        self.provider = provider if provider is not None else inference.SDK()
         self.ledger = ledger
         self.run = run
         self.job = job
@@ -132,11 +158,18 @@ class Calls:
         self.token = token
         self.project = project
         self.deadline = deadline
-        self.model = os.environ.get("DESIGN_LOOP_MODEL")
-        self.input_rate = os.environ.get("DESIGN_LOOP_INPUT_USD_PER_MILLION")
-        self.output_rate = os.environ.get("DESIGN_LOOP_OUTPUT_USD_PER_MILLION")
-        context = os.environ.get("DESIGN_LOOP_MODEL_MAX_INPUT_TOKENS")
-        self.max_input = int(context) if context else None
+        self.require_receipt_id = settings is not None
+        if settings is not None:
+            self.model = settings.model
+            self.input_rate = settings.input_rate
+            self.output_rate = settings.output_rate
+            self.max_input = settings.max_input
+        else:
+            self.model = os.environ.get("DESIGN_LOOP_MODEL")
+            self.input_rate = os.environ.get("DESIGN_LOOP_INPUT_USD_PER_MILLION")
+            self.output_rate = os.environ.get("DESIGN_LOOP_OUTPUT_USD_PER_MILLION")
+            context = os.environ.get("DESIGN_LOOP_MODEL_MAX_INPUT_TOKENS")
+            self.max_input = int(context) if context else None
         self.cap = (
             budgets.usd_to_microdollars(limits.cost_limit_usd)
             if limits.cost_limit_usd is not None
@@ -178,8 +211,7 @@ class Calls:
 
     async def _invoke(self, view, output_type):
         task = asyncio.create_task(
-            agents.run_worker(
-                "participant",
+            self.provider.invoke(
                 view,
                 output_type,
                 self.limits.max_output_tokens_per_call,
@@ -198,9 +230,10 @@ class Calls:
                 await asyncio.gather(task, return_exceptions=True)
 
     def call(self, view, output_type):
-        from openai import APIConnectionError, APIStatusError
-
         # Validate the projection before creating any provider charge.
+        view = inference.validate_request(
+            view, output_type, self.limits.max_output_tokens_per_call
+        )
         agents.public_input(view)
         estimate = (
             budgets.estimate_model_cost(
@@ -221,30 +254,28 @@ class Calls:
                 charge = budgets.reserve_cost(
                     db, self.run, self.job, estimate, self.cap
                 )
+            invalid = None
             try:
                 result = asyncio.run(self._invoke(view, output_type))
+            except inference.InvalidOutput as error:
+                # A model can violate the action schema and still consume tokens.
+                result = error.usage
+                invalid = error
             except BaseException as error:
-                status = getattr(error, "status_code", None)
-                transient = isinstance(error, APIConnectionError) or (
-                    isinstance(error, APIStatusError)
-                    and (status in (408, 429) or status >= 500)
-                )
+                failure = error if isinstance(error, inference.InferenceError) else None
                 delay = None
-                if transient and retry < self.limits.transient_retries:
-                    retry_after = getattr(
-                        getattr(error, "response", None), "headers", {}
-                    ).get("retry-after", "")
+                if (
+                    failure
+                    and failure.transient
+                    and retry < self.limits.transient_retries
+                ):
                     delay = budgets.transient_retry_delay(
                         retry + 1,
                         retry_limit=self.limits.transient_retries,
-                        retry_after=_retry_after(retry_after),
+                        retry_after=_retry_after(failure.retry_after or ""),
                     )
                 with self.ledger.transaction() as db:
-                    if (
-                        isinstance(error, APIStatusError)
-                        and 400 <= status < 500
-                        and status not in (408, 409)
-                    ):
+                    if failure and failure.rejected:
                         budgets.release_cost(db, charge)
                     else:
                         budgets.mark_cost_unknown(db, charge)
@@ -260,7 +291,7 @@ class Calls:
                                 "step": view.stage,
                                 "attempt": retry + 1,
                                 "deadline": self.ledger.now(offset_seconds=delay),
-                                "provider_status": status,
+                                "provider_status": failure.status_code,
                             },
                             iteration_id=job["iteration"],
                         )
@@ -271,37 +302,15 @@ class Calls:
                     self.check()
                     time.sleep(min(0.25, max(0, until - time.monotonic())))
                 continue
-            actual = budgets.estimate_model_cost(
-                result.input_tokens,
-                result.output_tokens,
-                self.input_rate,
-                self.output_rate,
-            )
-            with self.ledger.transaction() as db:
-                self.ledger.append_document(
-                    db,
-                    self.run,
-                    "model_usage",
-                    charge,
-                    "controller",
-                    {
-                        "job": self.job,
-                        "role": "participant",
-                        "stage": view.stage,
-                        "model": result.model,
-                        "input_tokens": result.input_tokens,
-                        "output_tokens": result.output_tokens,
-                        "response_id": result.response_id,
-                        "actual_microdollars": actual,
-                    },
-                    iteration_id=job["iteration"],
-                )
-                if actual is not None:
-                    budgets.settle_cost(
-                        db, charge, actual, provider_ref=result.response_id
-                    )
-                else:
+            try:
+                self._record_usage(job, charge, view, result)
+            except (ValueError, ConflictError):
+                # Never release an outstanding charge on a duplicated receipt.
+                with self.ledger.transaction() as db:
                     budgets.mark_cost_unknown(db, charge)
+                raise inference.InferenceError(
+                    "unverified participant usage receipt"
+                ) from None
             if (
                 self.max_input is not None and result.input_tokens > self.max_input
             ) or (result.output_tokens > self.limits.max_output_tokens_per_call):
@@ -309,8 +318,55 @@ class Calls:
                     "provider exceeded the recorded usage bound"
                 )
             self.check()
+            if invalid is not None:
+                raise invalid
             return result.output
         raise RuntimeError("participant dispatch exhausted")
+
+    def _record_usage(self, job, charge, view, result):
+        if (
+            not isinstance(result, (agents.ModelCall, inference.Usage))
+            or result.model != self.model
+            or self.require_receipt_id
+            and (
+                not isinstance(result.response_id, str)
+                or not result.response_id.strip()
+            )
+            or any(
+                type(n) is not int or n <= 0
+                for n in (result.input_tokens, result.output_tokens)
+            )
+        ):
+            raise ValueError("unbound provider usage")
+        actual = budgets.estimate_model_cost(
+            result.input_tokens,
+            result.output_tokens,
+            self.input_rate,
+            self.output_rate,
+        )
+        with self.ledger.transaction() as db:
+            self.ledger.append_document(
+                db,
+                self.run,
+                "model_usage",
+                charge,
+                "controller",
+                {
+                    "job": self.job,
+                    "role": "participant",
+                    "stage": view.stage,
+                    "model": result.model,
+                    "input_tokens": result.input_tokens,
+                    "output_tokens": result.output_tokens,
+                    "response_id": result.response_id,
+                    "actual_microdollars": actual,
+                },
+                iteration_id=job["iteration"],
+            )
+            if actual is not None:
+                budgets.settle_cost(db, charge, actual, provider_ref=result.response_id)
+            else:
+                budgets.mark_cost_unknown(db, charge)
 
 
 def _viewport(directory, frame, width, height):
@@ -363,8 +419,6 @@ def run_session(
     if disclosed != {"goal": goal["goal"]}:
         raise CaptureError("browser goal differs from the locked public goal")
 
-    from agents import ModelBehaviorError
-
     history = []
     feedback = None
     repairs = 0
@@ -379,22 +433,23 @@ def run_session(
         )
         try:
             action = call(view, ParticipantAction)
-            action.check_viewport(width, height)
-        except (ValidationError, ModelBehaviorError) as error:
+        except (ValidationError, inference.ProtocolError) as error:
             repairs += 1
             if repairs >= 2:
                 raise CaptureError(
                     "participant returned invalid structured actions"
                 ) from error
-            feedback = "Return one action with its required arguments. Use the current viewport."
+            feedback = FORMAT_FEEDBACK
             continue
+        try:
+            action.check_viewport(width, height)
         except ValueError as error:
             repairs += 1
             if repairs >= 2:
                 raise CaptureError(
                     "participant exceeded the action protocol repair limit"
                 ) from error
-            feedback = "Choose CSS coordinates inside the current viewport."
+            feedback = VIEWPORT_FEEDBACK
             continue
         request = action.model_dump()
         delivered = browser.request(
@@ -407,7 +462,7 @@ def run_session(
         else:
             frame = frame | delivered
         if "error" in delivered:
-            feedback = "The browser rejected that action. Use the current viewport and follow the allowed action rules."
+            feedback = BROWSER_FEEDBACK
             continue
         feedback = None
         if delivered.get("executed") is False:

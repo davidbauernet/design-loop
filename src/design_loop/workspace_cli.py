@@ -78,7 +78,17 @@ def dispatch(args, ledger, pid):
         from . import workspace_feedback
 
         run = workspace.Workspace(ledger, rid, pid)
-        if run.config.mode == "research_only":
+        if run.read("inference_dispatch", run.iid):
+            from . import release, workspace_inference
+
+            if args.finding or args.threads:
+                raise ConflictError("one participant cannot produce study findings")
+            release.verify(run)
+            report = {
+                "participant": workspace_inference.audit(run),
+                "scored_study": False,
+            }
+        elif run.config.mode == "research_only":
             from . import workspace_readonly
 
             report = workspace_readonly.report(run, args.finding, args.threads)
@@ -164,6 +174,10 @@ def dispatch(args, ledger, pid):
                 "validation": validation,
             }, 0
         audit = release.verify(run)
+        if run.read("inference_dispatch", run.iid):
+            from . import workspace_inference
+
+            audit["participant"] = workspace_inference.audit(run)
         if run.read("study_report", run.iid):
             audit["research"] = workspace_study.audit(run)
         return audit, 0
