@@ -523,7 +523,11 @@ class Workspace(RunContext):
             and run["phase"] in ("IMPLEMENTING", "VERIFYING")
         ):
             actions.append("resume" if plan else "build")
-        if active and run["phase"] == "TESTING":
+        if (
+            active
+            and run["phase"] == "TESTING"
+            and not self.read("inference_dispatch", self.iid)
+        ):
             actions.append(
                 "resume" if self.read("study_dispatch", self.iid) else "study"
             )

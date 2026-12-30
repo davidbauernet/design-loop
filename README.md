@@ -21,6 +21,10 @@ design-loop doctor --offline
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker uses the full Playwright Chromium build for headless QA to preserve fractional text widths. Install it with the command above. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
 
+## Phase 4.5 · Fireworks participant
+
+[Verify GitHub OIDC and review vision pricing](PHASE45.md) before authorizing a supervised model session. The manual auth-only operation sends no inference requests. The separately gated paid operation uses one locked Penny assignment, a verified production build and the existing evidence journal. Local studies remain scripted by default.
+
 ## Phase 4 research and review
 
 Run the complete local demonstration in a fresh private Penny project. It includes the Phase 3 repair drill, eight scripted assignments, one intentional interruption and a synthetic comment and designer response. On a provisioned host, add `--sandbox-jobs` for the authoring shells. The controller runs trusted browser workers separately.
@@ -148,7 +152,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 [Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller`, `phase3-edit-profile` and `phase4-research-review` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
 
-Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the production and study summaries in `phase3.json` and `phase4.json` and the service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
+Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the production and study summaries in `phase3.json` and `phase4.json` and the service log. A missing controller or failed probe blocks verification. The sandbox job has read-only repository access. Only the separate manual Fireworks jobs request OIDC identity tokens.
 
 ## Try the pilot
 

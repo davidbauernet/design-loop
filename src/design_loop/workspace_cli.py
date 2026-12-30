@@ -85,6 +85,10 @@ def dispatch(args, ledger, pid):
 
         run = workspace.Workspace(ledger, rid, pid)
         audit = release.verify(run)
+        if run.read("inference_dispatch", run.iid):
+            from . import workspace_inference
+
+            audit["participant"] = workspace_inference.audit(run)
         if run.read("study_report", run.iid):
             audit["research"] = workspace_study.audit(run)
         return audit, 0

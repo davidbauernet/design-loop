@@ -279,11 +279,22 @@ def collect(controller, iteration, folder, panel, edition, holdout=False):
 
 
 def collect_attempts(
-    c, iid, panel, meta, out, kind, verify_release, worker, *, capture_interrupted=False
+    c,
+    iid,
+    panel,
+    meta,
+    out,
+    kind,
+    verify_release,
+    worker,
+    *,
+    capture_interrupted=False,
+    session_config=None,
 ):
     """Share the dispatch journal and evidence checks across trusted browser adapters."""
-    limits = c.config.limits
-    adapter = c.config.agent_adapter
+    cfg = session_config or c.config
+    limits = cfg.limits
+    adapter = cfg.agent_adapter
     verify_release()
 
     def expected(a, attempt, sid):
@@ -339,7 +350,7 @@ def collect_attempts(
                 raw,
                 binding,
                 out,
-                c.config,
+                cfg,
                 sealed=False,
                 capture_interrupted=capture_interrupted,
             )
@@ -363,7 +374,7 @@ def collect_attempts(
                 raw,
                 binding,
                 out,
-                c.config,
+                cfg,
                 sealed=False,
                 capture_interrupted=capture_interrupted,
             )
@@ -476,7 +487,7 @@ def collect_attempts(
                     receipt,
                     binding,
                     out,
-                    c.config,
+                    cfg,
                     capture_interrupted=capture_interrupted,
                 )
                 if attempt.counted != bool(row["counted"]):
