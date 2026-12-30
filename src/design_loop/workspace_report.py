@@ -354,11 +354,45 @@ def _point(frame: Frame, value: object) -> tuple[float, float] | None:
     return None
 
 
+def _review_card(card, manifest, evidence):
+    """Only styled emphasis/code is recognized in notes. All markup is escaped."""
+    cid = anchor("card", card["id"])
+    x, y = card["x"], card["y"]
+    title = _esc(card["heading"])
+    kind = card["kind"]
+    label = title if kind.title() == title else kind.title() + " · " + title
+    value = _esc(card["value"])
+    if kind == "note":
+        value = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", value)
+        value = re.sub(r"\x60([^\x60\n]+)\x60", r"<code>\1</code>", value)
+    image = ""
+    if kind == "image":
+        frame = next(f for f in manifest.frames if f.id == card["ref"])
+        image = _frame_links(evidence, frame)[0]
+        body = (
+            f'<img src="{image}" loading="lazy" alt="{title}">'
+            if image
+            else "Image unavailable"
+        )
+    else:
+        body = f'<div class="copy">{value}</div>'
+    return (
+        (
+            f'<article class="artboard tour-card {kind}" id="{cid}" data-x="{x}" data-y="{y}" data-w="460" data-h="420" '
+            f'data-title="{label}" data-tested="{image}" data-approved="{image}" data-diff="{image}" '
+            f'style="left:{x}px;top:{y}px;width:460px;height:420px">'
+            f'<p class="eyebrow">{kind}</p><h3>{title}</h3>{body}</article>'
+        ),
+        f'<option value="{cid}">{label}</option>',
+    )
+
+
 def _board(
     manifest: CanvasManifest,
     evidence: Evidence,
     findings: list[dict],
     threads: list[dict],
+    walkthrough: dict | None = None,
 ) -> str:
     indexed: dict[str, list[tuple]] = defaultdict(list)
     for i, finding in enumerate(findings, 1):
@@ -419,7 +453,22 @@ def _board(
             + "</article>"
         )
 
-    return f"""<div class="board-shell" id="board-shell">
+    count = len(artboards)
+    if walkthrough:
+        items = {
+            f.id: (board, option)
+            for f, board, option in zip(
+                manifest.frames, artboards, options, strict=True
+            )
+        }
+        for card in walkthrough["cards"]:
+            items[card["id"]] = _review_card(card, manifest, evidence)
+        order = walkthrough["order"]
+        count = len(order)
+        ordered = [items.pop(key) for key in order] + list(items.values())
+        artboards, options = zip(*ordered, strict=True)
+    marker = " data-tour" if walkthrough else ""
+    return f"""<div class="board-shell" id="board-shell" data-steps="{count}"{marker}>
       <div class="board-tools" aria-label="Canvas controls">
         <label class="sr" for="frame-select">Focus artboard</label><select id="frame-select">{"".join(options)}</select>
         <div role="group" aria-label="Screenshot layer" class="segments">
@@ -431,6 +480,7 @@ def _board(
           <button type="button" id="zoom-out" aria-label="Zoom out">−</button><output id="zoom-level">100%</output>
           <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
         </div>
+        <button type="button" id="fit-frame">Fit frame</button>
         <button type="button" id="fit-all">Fit all</button>
         <button type="button" id="pin-toggle" aria-pressed="true">Pins</button>
         <button type="button" id="present" aria-pressed="false">Present</button>
@@ -647,6 +697,7 @@ def render(
     qa: Path,
     sessions: Path,
     selected_archive: dict | None = None,
+    walkthrough: dict | None = None,
 ) -> None:
     """Publish a portable page beside the referenced private workspace evidence."""
     manifest = CanvasManifest.model_validate(canvas)
@@ -714,6 +765,9 @@ def render(
     )
     heading = "Edit Profile research"
     description = "Review the exact screens and evidence from this Penny study."
+    if walkthrough:
+        heading = _esc(walkthrough["title"])
+        description = f"Walkthrough · {len(walkthrough['order'])} steps. Select Present to follow the saved sequence."
     if selected_archive:
         heading = "Independent validation"
         description = (
@@ -741,7 +795,7 @@ def render(
 <section id="board" aria-labelledby="board-title">
 <div class="section-head"><div><p class="eyebrow">Tested and approved</p><h2 id="board-title">Research board</h2></div>
 <span>{len(manifest.frames)} artboards</span></div>
-{_board(manifest, evidence, findings, threads)}
+{_board(manifest, evidence, findings, threads, walkthrough)}
 <noscript><p class="note">Enable JavaScript to explore the artboards. Evidence, findings and metrics below remain available.</p></noscript>
 </section>
 <section id="findings" aria-labelledby="findings-title"><div class="section-head"><div><p class="eyebrow">Evidence to revision</p><h2 id="findings-title">Findings</h2></div><span>{len(findings)} recorded</span></div>

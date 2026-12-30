@@ -9,6 +9,7 @@ from . import (
     pilot,
     research,
     workspace_archive,
+    workspace_automation,
     workspace_history,
     workspace_research,
     workspace_study,
@@ -28,7 +29,20 @@ def selected(c, head=None):
     if (
         not ranking["eligible"]
         or decision["action"] != "select"
-        or decision["actor"] != "human"
+        or not (
+            decision["actor"] == "human"
+            or (
+                decision["actor"] == "controller"
+                and head["review_plan"].get("automation") == workspace_automation.POLICY
+                and c.config.mode == "autonomous"
+                and c.sandboxed
+                and head["review_plan"]["report_ref"] == head["refs"]["study_report"]
+                and workspace_automation.rule(
+                    head["report"], ranking, last=True, can_revise=False
+                )[0]
+                == "select"
+            )
+        )
         or decision["target"] != head["refs"]["feedback"]
         or decision["direction_ref"] != ranking["candidate"]
         or head["review_plan"]["ranking"] != ranking

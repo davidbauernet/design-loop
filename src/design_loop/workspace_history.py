@@ -1,4 +1,4 @@
-"""Supervised decisions, verified lineage and development round selection."""
+"""Revision decisions, verified lineage and development round selection."""
 
 from datetime import UTC, datetime
 
@@ -7,14 +7,30 @@ from .adapters import penny_workspace as penny
 from .storage import ConflictError, IntegrityError
 
 
+def protected(c):
+    """Carry the creative brief and any additional operator protections across forks."""
+    keys = set(c.read("revision", c.iid, {}).get("constraints", []))
+    for text in c.brief.creative.protected:
+        name = text.casefold().replace("-", " ")
+        if "label" in name or "section name" in name:
+            keys.add("section-labels")
+        if "overview" in name:
+            keys.add("overview-copy")
+        if "dashboard" in name:
+            keys.add("dashboard")
+        if "employer" in name:
+            keys.add("employer")
+    return sorted(keys)
+
+
 def prior(c):
     from .workspace_archive import load
 
     return [
         load(c.ledger, row["id"])
         for row in c.db.execute(
-            "SELECT id FROM iterations WHERE run=? AND state='frozen' AND id<>? ORDER BY number",
-            (c.rid, c.iid),
+            "SELECT id FROM iterations WHERE run=? AND state='frozen' AND number<? ORDER BY number",
+            (c.rid, c.iteration["number"]),
         )
     ]
 
@@ -117,42 +133,119 @@ def _approval(c, data):
     }
 
 
-def decide(c, data):
+DIRECTION_ACTIONS = {"choose_direction", "reject_directions", "request_changes"}
+REVISION_ACTIONS = {"continue", "redirect", "choose_direction"}
+
+
+def choices(c, constraints):
+    from .controller import available_directions
+
+    if c.iteration["number"] >= c.config.max_iterations:
+        return {}
+    return available_directions(penny.edition(c.root, c.source_commit), constraints)
+
+
+def _record(
+    c, action, review, reason, ranking, plan, *, actor, constraints, candidate=None
+):
     from . import release, workspace_study
 
-    review = c.doc("feedback")
-    if (data["target"], data["target_revision"]) != (review["id"], review["rev"]):
-        raise ConflictError("expected current review ID and target revision")
-    action = data["action"]
-    if action not in {"continue", "select", "finish"} or not data["reason"].strip():
-        raise ValueError("expected continue, select or finish and a reason")
-    if action != "continue" and (data["change"] or data["thread"]):
-        raise ValueError("only continue can approve a revision")
-    if action != "select" and data["candidate"]:
-        raise ValueError("only select can specify a candidate")
-    plan = _approval(c, data) if action == "continue" else {}
     release.verify(c)
     workspace_study.audit(c)
-    candidates = {a["iteration"]: a["report"] for a in prior(c)}
-    candidates[c.iid] = c.read("study_report", c.iid)
-    ranking = rank(candidates)
     if action == "select" and (
-        not ranking["eligible"] or ranking["candidate"] != data["candidate"]
+        not ranking["eligible"] or ranking["candidate"] != candidate
     ):
         raise ConflictError("select requires the leading eligible iteration ID")
+    if action in REVISION_ACTIONS and plan["change"] not in choices(c, constraints):
+        raise ConflictError(
+            "change conflicts with protections, current edition or round limit"
+        )
     decision = contracts.ReviewDecision(
         action=action,
-        actor="human",
+        actor=actor,
         target=review["id"],
         target_revision=review["rev"],
-        direction_ref=data["candidate"] or data["change"],
-        rationale=data["reason"].strip(),
-        constraints=[],
+        direction_ref=candidate or plan.get("change"),
+        rationale=reason.strip(),
+        constraints=constraints,
         at=datetime.now(UTC),
     )
-    c.put("decision", c.iid, decision, "human")
-    c.put("review_plan", c.iid, {**plan, "ranking": ranking})
-    return c.move("FINALIZING", reason="operator decision recorded for publication")
+    c.put("decision", c.iid, decision, actor)
+    c.put(
+        "review_plan", c.iid, {**plan, "ranking": ranking, "constraints": constraints}
+    )
+    return c.move("FINALIZING", reason=f"{actor} decision recorded for publication")
+
+
+def ranking_for_review(c):
+    candidates = {a["iteration"]: a["report"] for a in prior(c)}
+    candidates[c.iid] = c.read("study_report", c.iid)
+    return rank(candidates)
+
+
+def decide(c, data):
+    review = c.doc("feedback")
+    action = data.get("action")
+    if action not in DIRECTION_ACTIONS and (
+        data["target"],
+        data["target_revision"],
+    ) != (review["id"], review["rev"]):
+        raise ConflictError("expected current review ID and target revision")
+    if (
+        action not in {"continue", "redirect", "select", "finish"} | DIRECTION_ACTIONS
+        or not data["reason"].strip()
+    ):
+        raise ValueError("expected a supported review action and a reason")
+    if action != "continue" and (data["change"] or data["thread"]):
+        raise ValueError("only continue can approve a thread revision")
+    if action != "select" and data["candidate"]:
+        raise ValueError("only select can specify a candidate")
+    direction = data.get("direction")
+    if action not in {"redirect", "choose_direction"} and direction is not None:
+        raise ValueError("unexpected direction for this action")
+    if data.get("protect") and action != "redirect":
+        raise ValueError("use redirect to add protected constraints")
+    constraints = sorted(set(protected(c)) | set(data.get("protect", [])))
+    plan = {}
+    if action in DIRECTION_ACTIONS:
+        if c.config.mode != "creative_director":
+            raise ConflictError("direction decisions require creative_director mode")
+        from . import workspace_directions
+
+        plan = workspace_directions.decide(
+            c, {"direction": None, "protect": [], **data}
+        )
+        if plan is None:
+            return c.move(reason=data["reason"].strip())
+        review = {"id": data["target"], "rev": data["target_revision"]}
+    elif action in REVISION_ACTIONS:
+        if c.config.mode == "creative_director":
+            raise ConflictError("the director must choose a presented direction")
+        if action == "continue":
+            plan = _approval(c, data)
+        else:
+            if direction not in choices(c, constraints):
+                raise ConflictError(
+                    "redirect requires an available unprotected direction"
+                )
+            plan = {"change": direction, "directive": data["reason"].strip()}
+    elif c.config.mode == "creative_director" and action == "select":
+        from . import workspace_directions
+
+        packet = workspace_directions.summary(c)
+        if packet and packet["status"] != "chosen":
+            raise ConflictError("resolve the creative review or explicitly finish")
+    return _record(
+        c,
+        action,
+        review,
+        data["reason"],
+        ranking_for_review(c),
+        plan,
+        actor="human",
+        constraints=constraints,
+        candidate=data["candidate"],
+    )
 
 
 def finalize(c):
@@ -161,7 +254,7 @@ def finalize(c):
     archive = freeze(c)
     plan = archive["review_plan"]
     action = archive["decision"]["action"]
-    if action == "continue":
+    if action in REVISION_ACTIONS:
 
         def reserve():
             c.ledger.reserve_iteration(
@@ -202,6 +295,10 @@ def finalize(c):
                 "decision_ref": archive["refs"]["decision"],
             },
         )
+        if not selected:
+            from .integrity import Evidence
+
+            Evidence.close_recordings(c)
         c.ledger.set_state(
             db,
             c.rid,
@@ -210,7 +307,7 @@ def finalize(c):
             guard=True,
             reason="reserved validation pending"
             if selected
-            else "operator closed development",
+            else "development closed without validation",
         )
         return {}
 
@@ -228,6 +325,10 @@ def materialize(c):
     fork = archive["run_id"] != c.rid
     plan = {} if fork else archive["review_plan"]
     change = "unchanged" if fork else plan["change"]
+    if not fork and archive["decision"]["action"] == "choose_direction":
+        from . import workspace_directions
+
+        workspace_directions.verify(c, parent)
     source = penny.revise(c.root, archive["candidate_commit"], c.iid, change)
     feedback = archive["feedback"]
     return {
@@ -235,6 +336,9 @@ def materialize(c):
         "parent_commit": archive["commit"],
         "source_commit": source,
         "change": change,
+        "constraints": archive["decision"].get("constraints", []),
+        "directive": plan.get("directive"),
+        "directions": plan.get("directions"),
         "decision_ref": archive["refs"]["decision"],
         "resolution_ref": archive["refs"]["resolution"],
         "resolution": archive["resolution"],

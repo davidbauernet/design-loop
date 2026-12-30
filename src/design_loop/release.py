@@ -51,6 +51,10 @@ def _reference_docs(c, design):
 
 def inputs(c: Workspace):
     """Validate the persisted chain on every attempt, including after recovery."""
+    if c.config.mode == "research_only":
+        from . import workspace_readonly
+
+        return workspace_readonly.inputs(c)
     if c.iteration["state"] != "working" or c.iteration["access"] != "authoring":
         raise ConflictError("workspace is not active")
     handoff = c.read("handoff", c.iid)
@@ -112,8 +116,7 @@ def inputs(c: Workspace):
     )
 
 
-def begin(c: Workspace, drill: bool):
-    cfg = c.config
+def check_settings(cfg):
     if (
         cfg.gates != config.Gates()
         or cfg.browser.locale != "en-US"
@@ -125,6 +128,13 @@ def begin(c: Workspace, drill: bool):
         raise ValueError(
             "Penny QA requires its calibrated settings and full evidence capture"
         )
+
+
+def begin(c: Workspace, drill: bool):
+    cfg = c.config
+    if cfg.mode == "research_only":
+        raise ConflictError("read-only studies cannot request a release")
+    check_settings(cfg)
     if drill and cfg.limits.fidelity_repairs < 1:
         raise ValueError("the repair drill requires one authorized repair")
     inputs(c)
@@ -136,9 +146,16 @@ def begin(c: Workspace, drill: bool):
             "handoff": c.doc("handoff")["id"],
             "settings": cfg.gates.model_dump(),
         },
-        "human",
+        "controller" if cfg.mode == "autonomous" else "human",
     )
     return c.move(reason="production build requested")
+
+
+def build_root(c):
+    """Keep all candidate refs and Git writes outside read-only source repositories."""
+    if c.config.mode == "research_only":
+        return c.ledger.artifacts.resolve(f"runs/{c.rid}/{c.iid}")
+    return c.root
 
 
 def _candidate_path(c, number):
@@ -180,7 +197,10 @@ def _prototype(info, refs):
 
 
 def compile_candidate(c: Workspace):
-    plan = c.read("release_plan", c.iid)
+    source = (
+        c.read("readonly_source", c.iid) if c.config.mode == "research_only" else None
+    )
+    plan = {"repair_drill": False} if source else c.read("release_plan", c.iid)
     previous = c.read("candidate", c.iid)
     if previous and (
         not plan["repair_drill"]
@@ -192,14 +212,14 @@ def compile_candidate(c: Workspace):
     folder = _candidate_path(c, number) / "build"
     kwargs, _, _ = inputs(c)
     info = workspace_build.build_candidate(
-        c.root,
+        build_root(c),
         folder,
-        base_commit=c.source_commit,
+        base_commit=source["source_commit"] if source else c.source_commit,
         fault="displacement" if plan["repair_drill"] and not previous else "",
         repair_of=previous["info"]["commit"] if previous else None,
         **kwargs,
     )
-    workspace_build.verify_candidate(c.root, folder, info, **kwargs)
+    workspace_build.verify_candidate(build_root(c), folder, info, **kwargs)
     if previous and any(
         info[key] == previous["info"][key]
         for key in ("commit", "product_digest", "build_digest")
@@ -240,7 +260,7 @@ def check_candidate(c: Workspace):
     folder = _candidate_path(c, candidate["number"])
     production = folder / "build"
     kwargs, rows, nodes = inputs(c)
-    workspace_build.verify_candidate(c.root, production, info, **kwargs)
+    workspace_build.verify_candidate(build_root(c), production, info, **kwargs)
     session = new_id()
     qa = folder / "qa" / session
     binding = _binding(c, candidate, session)
@@ -252,7 +272,7 @@ def check_candidate(c: Workspace):
         nodes,
         edition=workspace_build.candidate_edition(production, info),
     )
-    workspace_build.verify_candidate(c.root, production, info, **kwargs)
+    workspace_build.verify_candidate(build_root(c), production, info, **kwargs)
     report, details = workspace_qa.inspect(qa, binding, rows, c.read("approval", c.iid))
     defective = info["fault"] == "displacement"
     repair = defective and workspace_qa.repairable(report, details)
@@ -282,7 +302,9 @@ def check_candidate(c: Workspace):
             "bundle_path": str((production / "dist").relative_to(c.root)),
         }
         c.put("qa_receipt", c.iid, {"summary": summary, "details": details}, "qa")
-        if repair:
+        if c.config.mode == "research_only":
+            c.put("readonly_qa", c.iid, summary)
+        elif repair:
             c.put("repair", c.iid, summary)
         elif report.passed:
             c.put(
@@ -295,7 +317,14 @@ def check_candidate(c: Workspace):
                 },
             )
 
-    if report.passed:
+    if c.config.mode == "research_only":
+        if report.passed:
+            c.advance(
+                "TESTING", "private study build passed all required gates", record
+            )
+        else:
+            c.advance("SYNTHESIZING", "failed gates exclude affected tasks", record)
+    elif report.passed:
         c.advance("TESTING", "all production gates passed and CLR-001 verified", record)
     elif repair:
         c.advance(
@@ -312,9 +341,10 @@ def check_candidate(c: Workspace):
         )
 
 
-def verify(c: Workspace):
-    """Audit a saved release without executing the app or regenerating evidence."""
-    release = c.read("release", c.iid)
+def verify(c: Workspace, *, coverage_only=False):
+    """Audit the saved build. Only an unscored read-only report can cite failed QA."""
+    readonly = c.config.mode == "research_only"
+    release = c.read("readonly_qa" if readonly else "release", c.iid)
     if not release:
         raise ConflictError("no verified release for this run")
     kwargs, rows, _ = inputs(c)
@@ -331,7 +361,9 @@ def verify(c: Workspace):
         candidate = json.loads(row["body"])
         info = candidate["info"]
         folder = _candidate_path(c, number)
-        workspace_build.verify_candidate(c.root, folder / "build", info, **kwargs)
+        workspace_build.verify_candidate(
+            build_root(c), folder / "build", info, **kwargs
+        )
         summary = release if number == release["number"] else c.read("repair", c.iid)
         if not summary or summary["number"] != number:
             raise IntegrityError("candidate QA summary missing or mismatched")
@@ -347,7 +379,11 @@ def verify(c: Workspace):
             (summary["report"], c.rid, c.iid),
         ).fetchone()
         expected = (
-            report.passed and not info["fault"]
+            (
+                report.passed
+                or (readonly and coverage_only and not c.read("study_dispatch", c.iid))
+            )
+            and not info["fault"]
             if number == release["number"]
             else info["fault"] == "displacement"
             and workspace_qa.repairable(report, details)

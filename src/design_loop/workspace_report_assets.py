@@ -44,6 +44,13 @@ background-color:#142a23;background-image:radial-gradient(#427063 1px,transparen
 .artboard.selected{outline:4px solid var(--lime)}.artboard img{display:block;pointer-events:none;background:white}
 .artboard img:not([src]){visibility:hidden}.image-missing{position:absolute;inset:40% 0 auto;text-align:center;font-size:45px;display:none}
 .artboard.missing .image-missing{display:block}
+.tour-card{display:flex;flex-direction:column;background:var(--paper);padding:30px;cursor:auto}
+.tour-card.note{background:#fff1ca}.tour-card.metric{background:var(--lime)}
+.tour-card h3{font:30px/1.08 Georgia,serif;margin:7px 0 20px;overflow-wrap:anywhere}
+.tour-card .copy{white-space:pre-line;overflow:auto;overflow-wrap:anywhere;font-size:19px}
+.tour-card.metric .copy{font:74px/1.1 Georgia,serif;letter-spacing:-.06em}
+.tour-card img{min-height:0;height:100%;width:100%;object-fit:contain;background:none}
+.presenting .artboard:not(.selected){visibility:hidden}.presenting #fit-all{display:none}
 .artboard-name{position:absolute;white-space:nowrap;color:#edf7e8;font-weight:700;bottom:100%;margin-bottom:15px;text-decoration:none;
 font-size:clamp(19px,calc(13px / var(--scale,1)),150px);background:#19362b;border-radius:7px;padding:.12em .4em}
 .pin{position:absolute;z-index:1;translate:-50% -50%;border:2px solid white;border-radius:50%;background:#95352b;color:white;text-decoration:none;
@@ -97,6 +104,8 @@ SCRIPT = """
   let layer = "tested";
   let selected = 0;
   let saved = null;
+  const steps = Number(shell.dataset.steps) || frames.length;
+  const count = () => saved ? steps : frames.length;
   let drag = null;
 
   function applyFilters() {
@@ -126,6 +135,7 @@ SCRIPT = """
     byId("zoom-level").value = Math.round(scale * 100) + "%";
   }
   function load(frame) {
+    if (frame.node.classList.contains("tour-card")) return;
     const url = frame.node.dataset[layer];
     frame.node.classList.toggle("missing", !url);
     if (url && frame.image.getAttribute("src") !== url) frame.image.src = url;
@@ -143,7 +153,7 @@ SCRIPT = """
   }, { root: viewport, rootMargin: "100px" });
   frames.forEach((frame) => {
     observer.observe(frame.node);
-    frame.image.addEventListener("error", () => frame.node.classList.add("missing"));
+    frame.image?.addEventListener("error", () => frame.node.classList.add("missing"));
   });
 
   function fit(items) {
@@ -162,15 +172,15 @@ SCRIPT = """
     frames.forEach((item, index) => item.node.classList.toggle("selected", index === selected));
     select.value = frame.node.id;
     byId("frame-prev").disabled = selected === 0;
-    byId("frame-next").disabled = selected === frames.length - 1;
-    byId("frame-description").textContent = frame.node.dataset.title + " · " + (selected + 1) + " / " + frames.length;
+    byId("frame-next").disabled = selected === count() - 1;
+    byId("frame-description").textContent = frame.node.dataset.title + " · " + (selected + 1) + " / " + count();
     const url = frame.node.dataset[layer];
     fullImage.hidden = !url;
     if (url) fullImage.href = url;
     else fullImage.removeAttribute("href");
   }
   function selectFrame(index) {
-    selected = Math.max(0, Math.min(index, frames.length - 1));
+    selected = Math.max(0, Math.min(index, count() - 1));
     updateSelected();
     fit([frames[selected]]);
   }
@@ -184,6 +194,14 @@ SCRIPT = """
     if (saved) {
       view = saved.view;
       selected = saved.selected;
+      if (saved.layer !== layer) {
+        layer = saved.layer;
+        layers.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.layer === layer)));
+        viewed.forEach(load);
+      }
+      shell.classList.toggle("pins-off", saved.pinsOff);
+      byId("pin-toggle").setAttribute("aria-pressed", String(!saved.pinsOff));
+      for (const option of select.options) option.hidden = false;
       saved = null;
       shell.classList.remove("presenting");
       document.body.classList.remove("presenting");
@@ -192,17 +210,20 @@ SCRIPT = """
       updateSelected();
       draw();
     } else {
-      saved = { view, selected };
+      saved = { view, selected, layer, pinsOff: shell.classList.contains("pins-off") };
+      for (const option of select.options) option.hidden = option.index >= steps;
       shell.classList.add("presenting");
       document.body.classList.add("presenting");
       present.textContent = "Exit presentation";
       present.setAttribute("aria-pressed", "true");
-      selectFrame(selected);
+      selectFrame(shell.hasAttribute("data-tour") ? 0 : selected);
+      viewport.focus({preventScroll:true});
     }
   }
   function followHash() {
     const node = byId(location.hash.slice(1));
     const index = frames.findIndex((frame) => frame.node === node);
+    if (saved && node && (!shell.contains(node) || index >= count())) togglePresent();
     if (index >= 0) {
       byId("board").scrollIntoView();
       selectFrame(index);
@@ -210,7 +231,6 @@ SCRIPT = """
       filters.forEach((filter) => { filter.value = ""; });
       applyFilters();
     }
-    if (saved && node && !shell.contains(node)) togglePresent();
     return index >= 0;
   }
   select.addEventListener("change", () => selectFrame(select.selectedIndex));
@@ -218,6 +238,7 @@ SCRIPT = """
   byId("frame-next").addEventListener("click", () => selectFrame(selected + 1));
   byId("zoom-in").addEventListener("click", () => zoom(1.25));
   byId("zoom-out").addEventListener("click", () => zoom(.8));
+  byId("fit-frame").addEventListener("click", () => fit([frames[selected]]));
   byId("fit-all").addEventListener("click", () => fit(frames));
   byId("pin-toggle").addEventListener("click", (event) => {
     const hidden = shell.classList.toggle("pins-off");
@@ -239,7 +260,7 @@ SCRIPT = """
     zoom(Math.exp(-event.deltaY * .002), event.clientX - box.left, event.clientY - box.top);
   }, { passive: false });
   viewport.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || event.target.closest("a")) return;
+    if (event.button !== 0 || event.target.closest("a,.copy")) return;
     viewport.setPointerCapture(event.pointerId);
     drag = { x: event.clientX - view.x, y: event.clientY - view.y };
     viewport.classList.add("dragging");
@@ -256,7 +277,7 @@ SCRIPT = """
   });
   document.addEventListener("keydown", (event) => {
     if (saved && event.key === "Escape") return togglePresent();
-    if (event.target !== viewport && (!saved || event.target.matches("select,button,a"))) return;
+    if (event.target !== viewport && (!saved || event.target.matches("select,a"))) return;
     const delta = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] }[event.key];
     if (delta) {
       event.preventDefault();

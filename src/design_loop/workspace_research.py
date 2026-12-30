@@ -62,7 +62,7 @@ def _qa_inputs(c: Workspace, archive=None):
     def read(kind):
         return archive[kind] if archive else c.read(kind, c.iid)
 
-    release = read("release")
+    release = read("readonly_qa" if c.config.mode == "research_only" else "release")
     saved = read("qa_receipt")
     if (
         not release
@@ -415,16 +415,25 @@ def synthesize(
         records.extend(findings)
         return [_legacy(finding, output, root) for finding in findings], strengths, []
 
+    study = c.study
+    if c.config.mode == "research_only":
+        from .workspace_readonly import scoped_study
+
+        study = scoped_study(c)
     report = research.run_round(
         assignments=assignments,
         evidence=evidence,
-        study=c.study,
+        study=study,
         config=c.config,
         gates=gates,
         accessibility=checks,
         output_dir=output,
         edition=validation["number"] if validation else c.iteration["number"],
-        **({} if validation else workspace_history.comparisons(c)),
+        **(
+            {}
+            if validation or c.config.mode == "research_only"
+            else workspace_history.comparisons(c)
+        ),
         run_id=c.rid,
         iteration_id=validation["iteration"] if validation else c.iid,
         build_ref=release["commit"],

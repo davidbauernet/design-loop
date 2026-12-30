@@ -23,8 +23,12 @@ EDIT_PROFILE_CANVAS = CANVAS.with_name("edit-profile.canvas.json")
 REVISION_PREFIX = "refs/design-loop/revisions/"
 CANDIDATE_PREFIX = "refs/design-loop/candidates/"
 CANDIDATE_MARKER = "design-loop/candidate.json"
-# The reviewed approval binds both the v2 manifest and every synthetic PNG.
-LABELS_APPROVAL = "6881bdc3029d399da74cd4c0401ed67a4a293a8004434ecbb3b978874dc38c23"
+# Reviewed approval hashes bind the manifests and every synthetic preview.
+DIRECTIONS = {"labels": 2, "overview": 3}
+APPROVAL_DIGESTS = {
+    2: "6881bdc3029d399da74cd4c0401ed67a4a293a8004434ecbb3b978874dc38c23",
+    3: "cf61d063caf4950255e7cb10da4726837765f4d8ce049f25a437e945dc8c4df5",
+}
 
 
 def pin(root: Path, *, expanded: bool = True) -> str:
@@ -107,24 +111,52 @@ def verify_base(root: Path, commit: str) -> Path:
 
 
 def _edition(repo: Path, commit: str) -> int:
-    # Only an approved labels revision adds v2. Further forks inherit that tree.
-    labels = _git(repo, "--no-replace-objects", "ls-tree", commit, "reference/v2")
-    return 2 if labels else 1
+    # An unchanged fork inherits the exact edition of its parent.
+    revisions = {f"reference/v{v}": v for v in APPROVAL_DIGESTS}
+    found = _git(
+        repo, "--no-replace-objects", "ls-tree", "--name-only", commit, *revisions
+    ).splitlines()
+    if len(found) > 1:
+        raise ConflictError("multiple Penny directions in a single workspace")
+    return revisions[found[0]] if found else 1
 
 
 def edition(root: Path, commit: str) -> int:
     return _edition(verify_base(root, commit), commit)
 
 
-def _stage_labels(git, previous: str | None):
+def direction_previews(change: str, names: list[str]) -> dict[str, bytes]:
+    """Read only reviewed images, with the same pin as the eventual child."""
+    version = DIRECTIONS[change]
+    directory = TEMPLATE / f"reference/v{version}"
+    inventory = checksums(directory)
+    if inventory.get("approval.json") != APPROVAL_DIGESTS[version]:
+        raise ConflictError("unreviewed proposal references")
+    approval = (directory / "approval.json").read_bytes()
+    if sha256(approval).hexdigest() != APPROVAL_DIGESTS[version]:
+        raise ConflictError("changed proposal approval")
+    expected = json.loads(approval)["images"]
+    previews = {}
+    for name in names:
+        if name not in expected or name not in inventory:
+            raise ConflictError("missing approved proposal preview")
+        image = (directory / name).read_bytes()
+        if sha256(image).hexdigest() != expected[name]:
+            raise ConflictError("changed proposal preview")
+        previews[name] = image
+    return previews
+
+
+def _stage_direction(git, previous: str | None, version: int):
     """A retried revision uses its own assets, even after the host changes."""
-    directory = TEMPLATE / "reference/v2"
+    ref = f"reference/v{version}"
+    directory = TEMPLATE / ref
     if previous:
-        git("read-tree", "--prefix=reference/v2/", f"{previous}:reference/v2")
+        git("read-tree", f"--prefix={ref}/", f"{previous}:{ref}")
         return
     for name in checksums(directory):
         oid = git("hash-object", "--no-filters", "-w", str(directory / name))
-        git("update-index", "--add", "--cacheinfo", f"100644,{oid},reference/v2/{name}")
+        git("update-index", "--add", "--cacheinfo", f"100644,{oid},{ref}/{name}")
 
 
 def revise(root: Path, parent_commit: str, iteration_id: str, change: str) -> str:
@@ -133,7 +165,7 @@ def revise(root: Path, parent_commit: str, iteration_id: str, change: str) -> st
         r"[A-Za-z0-9_-]{1,128}", iteration_id
     ):
         raise ValueError("invalid Penny revision identity")
-    if change not in {"labels", "unchanged"}:
+    if change not in DIRECTIONS and change != "unchanged":
         raise ValueError("unsupported Penny revision")
     repo = _repository(root)
     marker = json.loads(_blob(repo, parent_commit, CANDIDATE_MARKER))
@@ -158,8 +190,8 @@ def revise(root: Path, parent_commit: str, iteration_id: str, change: str) -> st
     ):
         raise ConflictError("revision requires the verified Penny candidate")
     version = _edition(repo, base)
-    if change == "labels" and version != 1:
-        raise ConflictError("the clearer labels are already applied")
+    if DIRECTIONS.get(change) == version:
+        raise ConflictError("the proposed changes are already applied")
     ref = REVISION_PREFIX + iteration_id
     previous = _git_ref(repo, ref)
     message = f"Penny {change} revision for {iteration_id}"
@@ -181,9 +213,17 @@ def revise(root: Path, parent_commit: str, iteration_id: str, change: str) -> st
 
         git("read-tree", parent_commit)
         git("update-index", "--force-remove", CANDIDATE_MARKER)
-        if change == "labels":
-            version = 2
-            _stage_labels(git, previous)
+        if change in DIRECTIONS:
+            if version != 1:
+                old = git("ls-files", "-z", "--", f"reference/v{version}/")
+                git(
+                    "update-index",
+                    "--force-remove",
+                    "--",
+                    *old.rstrip("\0").split("\0"),
+                )
+            version = DIRECTIONS[change]
+            _stage_direction(git, previous, version)
         commit = git(
             "commit-tree", git("write-tree"), "-p", parent_commit, "-m", message
         )
@@ -224,8 +264,11 @@ def _approved_references(repo: Path, commit: str, version: int):
         name: _blob(repo, commit, f"{directory}/{name}")
         for name in ("manifest.json", "approval.json")
     }
-    if version == 2 and sha256(assets["approval.json"]).hexdigest() != LABELS_APPROVAL:
-        raise ConflictError("unreviewed labels revision")
+    if (
+        version != 1
+        and sha256(assets["approval.json"]).hexdigest() != APPROVAL_DIGESTS[version]
+    ):
+        raise ConflictError("unreviewed Penny revision")
     approval = json.loads(assets["approval.json"])
     inventory = json.loads(assets["manifest.json"])
     if (
@@ -262,7 +305,7 @@ def _approved_references(repo: Path, commit: str, version: int):
             assets[name] = image
     if set(approval["images"]) != set(assets) - {"manifest.json", "approval.json"}:
         raise ConflictError("approved image inventory differs from pinned references")
-    if version == 2:
+    if version != 1:
         names = _git(
             repo,
             "--no-replace-objects",
@@ -272,7 +315,7 @@ def _approved_references(repo: Path, commit: str, version: int):
             f"{commit}:{directory}",
         )
         if set(names.splitlines()) != set(assets):
-            raise ConflictError("unexpected files in approved labels revision")
+            raise ConflictError("unexpected files in approved Penny revision")
     return approval, inventory, assets
 
 

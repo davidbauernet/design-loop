@@ -485,8 +485,18 @@ class Workspace(RunContext):
                 lambda: self.ledger.recover_jobs(self.db, self.rid, force=True),
                 status="RUNNING",
             )
+        automatic = self.config.mode == "autonomous"
+        if automatic and self.run["status"] == "RUNNING":
+            from . import workspace_automation
+
+            workspace_automation.require(self)
         while self.run["status"] == "RUNNING":
             phase = self.run["phase"]
+            if self.config.mode == "research_only":
+                from . import workspace_readonly
+
+                workspace_readonly.step(self)
+                continue
             if phase == "INITIALIZED":
                 self.advance(
                     "PREPARING_WORKSPACE",
@@ -499,8 +509,17 @@ class Workspace(RunContext):
                 workspace_history.finalize(self)
             elif phase == "VALIDATING":
                 if not self.read("validation_dispatch", self.iid):
-                    break
-                workspace_validation.collect(self)
+                    if (
+                        not automatic
+                        or self.read("decision", self.iid)["actor"] != "controller"
+                    ):
+                        break
+                    self.checkpoint(
+                        "dispatch reserved validation",
+                        lambda db, run: workspace_validation.begin(self),
+                    )
+                else:
+                    workspace_validation.collect(self)
             elif phase == "AWAITING_CLARIFICATION" and self.read("revision", self.iid):
                 # This fixture revision preserves the entry paths. Rebind the
                 # existing decision to the new spec through a fresh job.
@@ -519,11 +538,28 @@ class Workspace(RunContext):
                 release.compile_candidate(self)
             elif phase == "TESTING" and self.read("study_dispatch", self.iid):
                 workspace_study.collect(self)
+            elif (
+                automatic and phase == "IMPLEMENTING" and self.read("handoff", self.iid)
+            ):
+                self.checkpoint(
+                    "build approved fixture", lambda db, run: release.begin(self, False)
+                )
+            elif automatic and phase == "TESTING":
+                self.checkpoint(
+                    "dispatch development panel",
+                    lambda db, run: workspace_study.begin(self, False),
+                )
             elif phase == "SYNTHESIZING":
                 workspace_study.synthesize(self)
             elif phase == "AWAITING_REVIEW":
                 if not self.read("validation", self.iid):
                     workspace_study.publish(self)
+                    if self.config.mode == "creative_director":
+                        from . import workspace_directions
+
+                        workspace_directions.ensure(self)
+                    if automatic and workspace_automation.review(self):
+                        continue
                 break
             elif phase in ("AWAITING_CLARIFICATION", "TESTING") or self.read(
                 "handoff", self.iid
@@ -544,6 +580,10 @@ class Workspace(RunContext):
         self.checkpoint("authoring interrupted", interrupt)
 
     def status(self):
+        if self.config.mode == "research_only":
+            from . import workspace_readonly
+
+            return workspace_readonly.status(self)
         run = self.run
         active = run["status"] == "RUNNING"
         pending = []
@@ -583,6 +623,16 @@ class Workspace(RunContext):
             actions = ["resume"]
         review = workspace_study.summary(self)
         validation = workspace_validation.summary(self)
+        directions = walkthrough = None
+        hold = self.read("automation_hold", self.iid)
+        if self.config.mode == "creative_director":
+            from . import workspace_directions
+
+            directions = workspace_directions.summary(self)
+        if self.read("walkthrough", self.iid):
+            from . import workspace_presentation
+
+            walkthrough = workspace_presentation.summary(self)
         if active and run["phase"] == "VALIDATING":
             actions.append(
                 "resume" if self.read("validation_dispatch", self.iid) else "validate"
@@ -594,14 +644,37 @@ class Workspace(RunContext):
         elif run["phase"] == "AWAITING_REVIEW" and review:
             if active:
                 actions.extend(
-                    ["feedback", "review"] if review["index"] else ["resume"]
+                    ["feedback", "review", "walkthrough"]
+                    if review["index"]
+                    else ["resume"]
                 )
             pending.append({"key": "review", **review})
+        if (
+            active
+            and "resume" not in actions
+            and (
+                self.config.mode == "autonomous"
+                and not hold
+                and not validation
+                and run["phase"]
+                in ("IMPLEMENTING", "TESTING", "VALIDATING", "AWAITING_REVIEW")
+                or self.config.mode == "creative_director"
+                and run["phase"] == "AWAITING_REVIEW"
+                and not validation
+                and workspace_directions.needs_publication(self, directions)
+            )
+        ):
+            actions.append("resume")
         receipt = self.read("qa_receipt", self.iid)
         released = self.read("release", self.iid)
         return {
             "release": released,
             "research": review,
+            "mode": self.config.mode,
+            "protections": workspace_history.protected(self),
+            "directions": directions,
+            "walkthrough": walkthrough,
+            "automation_hold": hold,
             "repair": self.read("repair", self.iid),
             "latest_qa": receipt["summary"] if receipt and not released else None,
             "run_id": self.rid,
@@ -634,10 +707,18 @@ class Workspace(RunContext):
                 return {}
             if cmd not in self.status()["next_actions"]:
                 raise ConflictError("operation unavailable at this checkpoint")
+            if cmd == "walkthrough":
+                from . import workspace_presentation
+
+                return workspace_presentation.apply(self, data)
             if cmd == "validate":
                 return workspace_validation.begin(self)
             if cmd == "review":
                 if self.read("validation", self.iid):
+                    if data.get("direction") or data.get("protect"):
+                        raise ConflictError(
+                            "a validation review cannot revise the design"
+                        )
                     return workspace_validation.finish(self, data)
                 return workspace_history.decide(self, data)
             if cmd == "study":
@@ -675,3 +756,15 @@ class Workspace(RunContext):
             expected=expected,
             inputs={"cmd": cmd, **data},
         )
+
+
+class ArchivedStudy(Workspace):
+    """Replay a single historical roster and its comparisons at the original round."""
+
+    def __init__(self, controller, row):
+        super().__init__(controller.ledger, controller.rid, controller.pid)
+        self._round = row
+
+    @property
+    def iteration(self):
+        return self._round

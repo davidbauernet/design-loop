@@ -16,7 +16,7 @@ from .adapters import build, paper
 from .heartbeat import heartbeat
 from .storage import ConflictError, LeaseError, Ledger, StorageError, new_id
 
-READS = {"status", "inbox", "report", "verify"}
+READS = {"index", "status", "inbox", "report", "verify"}
 
 
 def parser():
@@ -52,6 +52,8 @@ def parser():
         "start",
         "status",
         "inbox",
+        "index",
+        "walkthrough",
         "report",
         "verify",
         "pause",
@@ -138,6 +140,10 @@ def parser():
                 action="store_true",
                 help="interrupt one browser attempt and require a fresh context",
             )
+        if name == "walkthrough":
+            p.add_argument("--target", required=True)
+            p.add_argument("--target-revision", type=int, required=True)
+            p.add_argument("--file", required=True)
         if name == "feedback":
             p.add_argument("--target", required=True, help="current research.review_id")
             p.add_argument(
@@ -444,7 +450,7 @@ def dispatch(args):
             from . import workspace_cli
 
             return workspace_cli.dispatch(args, ledger, pid)
-        if cmd in ("build", "study", "validate", "feedback"):
+        if cmd in ("build", "study", "validate", "feedback", "index", "walkthrough"):
             raise ValueError(f"{cmd} requires a workspace run")
         if cmd == "verify":
             return controller.Controller(ledger, args.run_id, pid).audit_run(), 0

@@ -198,3 +198,56 @@ def test_failed_validation_requires_fenced_closure(field, value, monkeypatch):
     command[field] = value
     with pytest.raises(ConflictError, match="current validation review"):
         validation.finish(None, command)
+
+
+def test_controller_selection_requires_authorized_automatic_review(
+    reports, monkeypatch
+):
+    from design_loop.workspace_automation import POLICY
+
+    cfg = config.RunConfig(agent_adapter="scripted", mode="autonomous")
+    study = config.load_study(ROOT / "examples/profile/study.yaml", cfg)
+    report = reports[1].model_dump(mode="json")
+    ranking = workspace_history.rank({"winner": report})
+    choice = {**ranking, "decision_ref": "select", "outcome": "awaiting validation"}
+    c = SimpleNamespace(
+        config=cfg,
+        study=study,
+        rid="run",
+        iid="winner",
+        sandboxed=True,
+        read=lambda *args: choice,
+    )
+    head = {
+        "iteration": "winner",
+        "run_id": "run",
+        "report": report,
+        "config": cfg.model_dump(mode="json"),
+        "study": study.model_dump(mode="json"),
+        "decision": {
+            "action": "select",
+            "direction_ref": "winner",
+            "actor": "controller",
+            "target": "review",
+        },
+        "review_plan": {
+            "ranking": ranking,
+            "automation": POLICY,
+            "report_ref": "evidence",
+        },
+        "refs": {
+            "decision": "select",
+            "feedback": "review",
+            "study_report": "evidence",
+        },
+    }
+    monkeypatch.setattr(workspace_history, "prior", lambda c: [])
+    assert validation.selected(c, head) is head
+    for change in [{"automation": "invented"}, {"report_ref": "other"}]:
+        with pytest.raises(IntegrityError, match="eligible winner"):
+            validation.selected(
+                c, {**head, "review_plan": {**head["review_plan"], **change}}
+            )
+    c.sandboxed = False
+    with pytest.raises(IntegrityError, match="eligible winner"):
+        validation.selected(c, head)

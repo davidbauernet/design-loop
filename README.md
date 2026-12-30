@@ -1,6 +1,6 @@
 # Design loop
 
-Run the [Phase 6A validation exercise](#phase-6a-independent-validation) to take the Truecanvas handoff through supervised review, revision, retesting, selection and independent validation, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
+Run the [Phase 6 exercises](#phase-6-modes-and-review) to take the Truecanvas handoff through supervised review, revision, retesting, selection and independent validation, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
 
 **Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
 
@@ -20,6 +20,49 @@ design-loop doctor --offline
 ```
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker uses the full Playwright Chromium build for headless QA to preserve fractional text widths. Install it with the command above. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
+
+## Phase 6 modes and review
+
+Each exercise creates a private project and prints a JSON summary. The exercises simulate the operator on disposable data, run actual production builds and browser sessions, verify scores and regenerate the same index from an offline restore. Use the [step-by-step instructions](#phase-2-workspace-controller) for personal decisions.
+
+```sh
+python scripts/phase6.py --mode supervised
+python scripts/phase6.py --mode creative_director
+python scripts/phase6.py --mode research_only
+design-loop sandbox probe --json
+python scripts/phase6.py --mode autonomous --sandbox-jobs
+```
+
+For a manual run, add the mode to the Truecanvas start command with `--offline --source-ref fixture:penny --study examples/profile/study.yaml`. Use a fresh project or branch per run.
+
+| Mode | Operator checkpoints |
+|---|---|
+| `supervised` (default) | Answer CLR-001, request a build and study, then review each report. Continue an approved thread, redirect to an available edition, select an eligible winner or finish with a reason. |
+| `creative_director` | At the first discovery failure, open `directions.index` relative to the project root. Compare the two approved desktop and mobile previews. A new child requires an explicit choice. Rejection keeps the run open. Requesting changes creates a new packet with additional preview states. Finish to stop, or select a qualifying retest for validation. |
+| `research_only` | Pin the registered fixture or use `--from-iteration ITERATION_ID --branch NAME` in its project. The controller builds in a private repository and reports coverage, exclusions and unknown behavior. It does not issue authoring jobs, publish a candidate or consume validation profiles. |
+| `autonomous` | Requires `--sandbox-jobs` and working isolation at start and resume. Answer CLR-001 explicitly. The controller runs the scripted build and study, can apply the fixture's approved discovery-label revision, ranks eligible builds and dispatches a separate holdout after automatic selection. Review `automation_hold` or a failed validation before acting. Unavailable isolation or uncertain charges block execution. |
+
+The automatic policy is specific to the scripted Penny fixture. Approved job clients run in isolated shells. Builds and browser checks run as the trusted operator. General agent dispatch, live model costs and unattended host operation remain unverified.
+
+### Review and present
+
+Use the latest `research.review_id` and `research.review_revision` for walkthroughs and supervised redirects. For creative actions, use `directions.target` and `directions.revision`. Every mutation also requires the current run revision and a fresh request UUID. Choose the appropriate action independently and refresh status after it.
+
+```sh
+design-loop walkthrough RUN_ID --file examples/profile/walkthrough.json --target REVIEW_ID --target-revision N --expected-revision N --request-id UUID --json
+design-loop review RUN_ID --action redirect --direction overview --protect section-labels --reason "Explain the sections without renaming them" --target REVIEW_ID --target-revision N --expected-revision N --request-id UUID --json
+design-loop review RUN_ID --action reject_directions --reason "Show more states" --target PACKET_ID --target-revision N --expected-revision N --request-id UUID --json
+design-loop review RUN_ID --action request_changes --reason "Include the saved state" --target PACKET_ID --target-revision N --expected-revision N --request-id UUID --json
+design-loop review RUN_ID --action choose_direction --direction labels --reason "Make the job destination explicit" --target PACKET_ID --target-revision N --expected-revision N --request-id UUID --json
+design-loop verify RUN_ID --json
+design-loop index RUN_ID --json
+```
+
+The [walkthrough example](examples/profile/walkthrough.json) mixes approved frames, a note, a metric, a decision and a brief excerpt. Set card coordinates in canvas units and list frame or card IDs in presentation order. Open `walkthrough.index` under the project root. Presentation controls step through the order and return to the original viewport. A feedback edit marks the prior tour as historical. Review material stays outside participant builds.
+
+Redirects may add protections with repeated `--protect` flags for `section-labels`, `overview-copy`, `employer` and `dashboard`. A conflicting revision fails before publication. The controller freezes the tested parent before applying the authorized child change. The available proposals are the two bundled editions. A new concept needs new approved assets and behavior checks.
+
+Open the local HTML file at `path` in the index command's JSON response. It links private evidence, decisions, comparisons, costs in microdollars, limitations and any reserved results. After restore, rerun `verify` and `index` to check the evidence and regenerate links in the new location. Keep the entire project private.
 
 ## Phase 6A independent validation
 

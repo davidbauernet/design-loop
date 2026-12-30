@@ -35,6 +35,7 @@ status=0
   tests/test_penny_design.py tests/test_workspace_build.py tests/test_release.py \
   tests/test_workspace_{research,session,feedback,report}.py \
   tests/test_workspace_{archive,revision,history,validation}.py tests/test_archive_views.py \
+  tests/test_workspace_{automation,directions,readonly,presentation,index}.py \
   --junitxml="$out/sandbox.xml" || status=1
 DESIGN_LOOP_CANVAS_E2E=1 .venv/bin/python -m pytest -q tests/test_penny_canvas_browser.py || status=1
 node --test browser/test/canvas-guard.test.mjs || status=1
@@ -47,4 +48,10 @@ if .venv/bin/python scripts/phase3.py --sandbox-jobs | tee "$out/phase3.json" &&
 else
   status=1
 fi
+# Fresh projects isolate each mode and its reserved panel. A missing sandbox
+# must fail the automatic exercise before dispatching any authoring jobs.
+for mode in autonomous creative_director research_only supervised; do
+  .venv/bin/python scripts/phase6.py --mode "$mode" --sandbox-jobs \
+    | tee "$out/phase6-$mode.json" || status=1
+done
 exit "$status"

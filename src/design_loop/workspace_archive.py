@@ -154,7 +154,14 @@ def _snapshot(c, row):
             "review_plan",
         )
     }
-    for kind in ("revision", "retest"):
+    for kind in (
+        "revision",
+        "retest",
+        "walkthrough",
+        "directions",
+        "creative_review",
+        "automation_hold",
+    ):
         if c.read(kind, c.iid) is not None:
             refs[kind] = c.doc(kind)["id"]
 

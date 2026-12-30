@@ -25,6 +25,8 @@ design-loop schema --json
 
 The fixture exercises source verification, a disposable working revision, durable job handoff and recovery. For an authoring sandbox exercise, pass `--sandbox-jobs` at start on a host where `design-loop sandbox probe --json` passes. If the probe fails, surface its reported blocker and keep sandboxed dispatch disabled.
 
+The default is supervised. For research only, start with `--mode research_only` and an explicit source. Inspect coverage and exclusions before interpreting scores. For `--mode autonomous --sandbox-jobs`, supply only authorized answers and inspect any policy hold. An automatic choice may start reserved validation. For `--mode creative_director`, review both proposed editions with the operator before a choice.
+
 ## Resolve a clarification
 
 Present the pending clarification with its source revision, uncertainty and alternatives. Carry forward the exact decision and rationale from the authorized designer or human. Leave critical questions pending until the controller accepts an answer. Unrelated work may proceed through the actions listed by the controller.
@@ -35,7 +37,7 @@ The operator answer supplies the approved `destination` and `rationale`. The con
 design-loop answer RUN_ID CLR-001 --file examples/profile/workspace-answer.json --expected-revision N --request-id UUID --json
 ```
 
-The answer ends at the implementation handoff. Confirm the destination matches the approved references before proceeding. The Penny exercise requires Personal Information from the overview and the current tab from each section.
+In supervised and director runs the answer ends at the implementation handoff. Confirm the destination matches the approved references before proceeding. The Penny exercise requires Personal Information from the overview and the current tab from each section.
 
 ## Build and verify
 
@@ -108,3 +110,17 @@ For a lost response, retry with the same request ID, revision and payload. Exit 
 ## Existing runs
 
 Continue a legacy run using its recorded inputs and the legacy commands in the operator guide. Preserve its original evidence and reuse the pinned prompt version. For a live legacy request, check `design-loop doctor --live`, report outstanding blockers, and follow the authorized supervised handoff. Keep participant materials blinded and settle uncertain effects before issuing another write.
+
+
+## Present the evidence and record direction
+
+At a development review, target the current feedback revision for a walkthrough or a supervised redirect. Use the directions packet ID and revision for director actions. Treat these as alternatives. Require an explicit operator decision and rationale. Refresh status after each operation. Rejection leaves revision paused. A request for changes produces a new packet and invalidates prior choices.
+
+```bash
+design-loop walkthrough RUN_ID --file examples/profile/walkthrough.json --target REVIEW_ID --target-revision N --expected-revision N --request-id UUID --json
+design-loop review RUN_ID --action redirect --direction overview --protect section-labels --reason "Explain the sections" --target REVIEW_ID --target-revision N --expected-revision N --request-id UUID --json
+design-loop review RUN_ID --action choose_direction --direction labels --reason "Clarify section names" --target PACKET_ID --target-revision N --expected-revision N --request-id UUID --json
+design-loop index RUN_ID --json
+```
+
+Keep the generated walkthrough and index local. Include the verified outcome, recorded and uncertain charges, exclusions and any missing isolation proof in the handoff.

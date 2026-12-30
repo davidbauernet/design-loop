@@ -274,7 +274,7 @@ def candidate_edition(folder: Path, info: dict) -> int:
     if environment.get("dependency_digest") != info.get("dependency_digest"):
         raise ConflictError("candidate dependency digest differs from the environment")
     version = environment["settings"]["PENNY_VERSION"]
-    if version not in ("1", "2"):
+    if version not in ("1", "2", "3"):
         raise ConflictError("unsupported Penny candidate edition")
     return int(version)
 
@@ -505,7 +505,9 @@ def build_candidate(
         source = _materialize(repo, base_commit, work)
         if revision:
             inherited = {
-                k: v for k, v in source.items() if not k.startswith("reference/v2/")
+                k: v
+                for k, v in source.items()
+                if not k.startswith(("reference/v2/", "reference/v3/"))
             }
             if _digest(_json(inherited)) != REVIEWED_SOURCE:
                 raise ConflictError(

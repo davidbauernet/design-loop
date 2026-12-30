@@ -47,10 +47,16 @@ def start_inputs(args, ledger):
     )
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", cfg.branch):
         raise ValueError("invalid workspace branch")
-    if cfg.mode != "supervised" or cfg.devices != config.default_devices():
+    if cfg.mode == "research_only" and not (args.source_ref or args.from_iteration):
         raise ValueError(
-            "workspace handoff requires supervised Penny desktop and mobile"
+            "research_only requires a pinned --source-ref or --from-iteration"
         )
+    if cfg.mode == "autonomous" and not args.sandbox_jobs:
+        raise ValueError(
+            "autonomous authoring requires --sandbox-jobs and verified isolation"
+        )
+    if cfg.devices != config.default_devices():
+        raise ValueError("workspace handoff requires Penny desktop and mobile")
     study = config.load_study(args.study, cfg)
     return {
         "brief": brief,
@@ -64,11 +70,24 @@ def start_inputs(args, ledger):
 def dispatch(args, ledger, pid):
     cmd = args.cmd
     rid = getattr(args, "run_id", None)
+    if cmd == "index":
+        from . import workspace_index
+
+        return workspace_index.publish(workspace.Workspace(ledger, rid, pid)), 0
     if cmd == "report":
         from . import workspace_feedback
 
         run = workspace.Workspace(ledger, rid, pid)
-        report = workspace_feedback.show(run, args.finding, args.threads)
+        if run.config.mode == "research_only":
+            from . import workspace_readonly
+
+            report = workspace_readonly.report(run, args.finding, args.threads)
+        else:
+            report = workspace_feedback.show(run, args.finding, args.threads)
+        if args.open_index_path:
+            from . import workspace_index
+
+            report["pilot"] = workspace_index.publish(run)
         if result := workspace_validation.summary(run):
             report["validation"] = {
                 **result,
@@ -97,10 +116,26 @@ def dispatch(args, ledger, pid):
         from . import release
 
         run = workspace.Workspace(ledger, rid, pid)
+        if run.config.mode == "research_only":
+            from . import workspace_readonly
+
+            return workspace_readonly.verify(run), 0
+        if run.config.mode == "creative_director":
+            from . import workspace_directions
+
+            for row in run.db.execute("SELECT id FROM iterations WHERE run=?", (rid,)):
+                workspace_directions.verify(run, row["id"])
         if run.iteration["state"] == "frozen":
             from .workspace_archive import load
 
             scene = load(ledger, run.iid)
+            # Recompute every development score from session journals. Restrict
+            # each replay to the evidence available when that round was tested.
+            for row in run.db.execute(
+                "SELECT * FROM iterations WHERE run=? AND state='frozen' ORDER BY number",
+                (rid,),
+            ):
+                workspace_study.audit(workspace.ArchivedStudy(run, row))
             selection = run.read("selection", run.iid)
             validation = None
             if scene["decision"]["action"] == "select":
@@ -142,6 +177,7 @@ def dispatch(args, ledger, pid):
         "study",
         "validate",
         "feedback",
+        "walkthrough",
         "review",
     ):
         raise ValueError("unsupported workspace operation")
@@ -164,10 +200,6 @@ def dispatch(args, ledger, pid):
     elif cmd == "study":
         data = {"retry_drill": args.retry_drill}
     elif cmd == "review":
-        if args.direction or args.protect:
-            raise ValueError(
-                "workspace reviews do not support direction or protection changes"
-            )
         data = {
             k: getattr(args, k)
             for k in (
@@ -180,6 +212,15 @@ def dispatch(args, ledger, pid):
                 "thread",
             )
         }
+        # Keep the fingerprint of existing Phase 5 and 6A review requests.
+        if args.direction is not None or args.protect:
+            data.update(direction=args.direction, protect=args.protect)
+    elif cmd == "walkthrough":
+        from . import workspace_presentation
+
+        data = workspace_presentation.load(
+            Path(args.file), args.target, args.target_revision
+        )
     elif cmd == "feedback":
         from . import workspace_feedback
 

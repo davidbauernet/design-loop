@@ -25,6 +25,10 @@ def roster(c):
     return panel
 
 
+def _tested(c):
+    return "readonly_qa" if c.config.mode == "research_only" else "release"
+
+
 def begin(c, drill):
     if drill and not c.config.limits.session_retries:
         raise ConflictError("retry exercise requires an authorized retry")
@@ -32,12 +36,12 @@ def begin(c, drill):
         raise ConflictError("expected a fresh scripted study")
     release.verify(c)
     panel = roster(c)
-    tested = c.read("release", c.iid)
+    tested = c.read(_tested(c), c.iid)
     c.put(
         "study_dispatch",
         c.iid,
         {
-            "release_ref": c.doc("release")["id"],
+            "release_ref": c.doc(_tested(c))["id"],
             "commit": tested["commit"],
             "build_digest": tested["build_digest"],
             "retry_assignment": panel[0].id if drill else None,
@@ -51,10 +55,10 @@ def begin(c, drill):
 def inputs(c):
     panel = roster(c)
     plan = c.read("study_dispatch", c.iid)
-    tested = c.read("release", c.iid)
+    tested = c.read(_tested(c), c.iid)
     if (
         not plan
-        or plan["release_ref"] != c.doc("release")["id"]
+        or plan["release_ref"] != c.doc(_tested(c))["id"]
         or any(plan[k] != tested[k] for k in ("commit", "build_digest"))
         or plan["assignments"] != [a.id for a in panel]
     ):
@@ -86,7 +90,7 @@ def collect_panel(c, iid, panel, tested, info, output, kind, retry_assignment=No
     limits = c.config.limits
 
     def verify():
-        workspace_build.verify_candidate(c.root, production, info)
+        workspace_build.verify_candidate(release.build_root(c), production, info)
 
     def worker(a, binding, staging, job_id):
         return workspace_session.run(
@@ -186,7 +190,10 @@ def synthesize(c):
         c.put("findings", c.iid, findings, "researcher")
         c.put("feedback", c.iid, {"threads": [], "dispositions": [], "briefs": []})
 
-    c.advance("AWAITING_REVIEW", "research available for supervised review", save)
+    if c.config.mode == "research_only":
+        c.advance("FINALIZING", "read-only observations recorded", save)
+        return
+    c.advance("AWAITING_REVIEW", "research available for review", save)
 
 
 def board_current(c):
@@ -211,7 +218,7 @@ def publish(c):
         threads=state["threads"],
         dispositions=state["dispositions"],
         canvas=c.read("canvas", c.iid),
-        qa=c.root / c.read("release", c.iid)["qa_path"],
+        qa=c.root / c.read(_tested(c), c.iid)["qa_path"],
         sessions=root / "sessions",
     )
     if not (out / "index.html").is_file():
@@ -243,8 +250,8 @@ def summary(c):
     candidates = {
         row["id"]: c.read("study_report", row["id"])
         for row in c.db.execute(
-            "SELECT id FROM iterations WHERE run=? AND state='frozen' AND id<>? ORDER BY number",
-            (c.rid, c.iid),
+            "SELECT id FROM iterations WHERE run=? AND state='frozen' AND number<? ORDER BY number",
+            (c.rid, c.iteration["number"]),
         )
     }
     candidates[c.iid] = result
@@ -265,7 +272,9 @@ def summary(c):
         "retest": c.read("retest", c.iid),
         "comparisons": result["comparisons"],
         "qualifies": result["qualifies"],
-        "ranking": workspace_history.rank(candidates),
+        "ranking": None
+        if c.config.mode == "research_only"
+        else workspace_history.rank(candidates),
         "index": board["index"] if board else None,
     }
 
