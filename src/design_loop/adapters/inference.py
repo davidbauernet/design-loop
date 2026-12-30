@@ -1,0 +1,243 @@
+"""Single-request, tool-free participant inference. The controller owns retries and costs."""
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Protocol
+
+import httpx2
+
+from ..evaluation import FirstImpression, Interview
+from ..models import ParticipantAction, Record
+from . import agents
+
+
+class InferenceProvider(Protocol):
+    async def invoke(
+        self,
+        view: agents.View,
+        output_type: type[Record],
+        max_tokens: int,
+        *,
+        model: str,
+    ) -> agents.ModelCall: ...
+
+
+class SDK:
+    """Preserve the existing Agents SDK participant and its prompt revision."""
+
+    async def invoke(self, view, output_type, max_tokens, *, model):
+        from agents import ModelBehaviorError
+        from openai import APIConnectionError, APIStatusError
+
+        try:
+            return await agents.run_worker(
+                "participant", view, output_type, max_tokens, model=model
+            )
+        except ModelBehaviorError:
+            raise ProtocolError("invalid SDK participant response") from None
+        except APIConnectionError:
+            raise InferenceError("SDK transport failed", transient=True) from None
+        except APIStatusError as error:
+            status = error.status_code
+            raise InferenceError(
+                "SDK request failed",
+                status_code=status,
+                transient=status in (408, 429) or status >= 500,
+                rejected=400 <= status < 500 and status not in (408, 409),
+                retry_after=error.response.headers.get("retry-after", ""),
+            ) from None
+
+
+class InferenceError(RuntimeError):
+    """No reliable usage receipt. Never include provider bodies or request headers."""
+
+    def __init__(
+        self,
+        message,
+        *,
+        status_code=None,
+        transient=False,
+        rejected=False,
+        retry_after="",
+    ):
+        super().__init__(message)
+        self.status_code = status_code
+        self.transient = transient
+        self.rejected = rejected
+        self.retry_after = retry_after
+
+
+@dataclass(frozen=True)
+class Usage:
+    model: str
+    input_tokens: int
+    output_tokens: int
+    response_id: str
+
+
+class ProtocolError(ValueError):
+    """A malformed action can be repaired once with generic feedback."""
+
+
+class InvalidOutput(ProtocolError):
+    """A billable response failed validation. Settle usage before requesting repair."""
+
+    def __init__(self, usage: Usage):
+        super().__init__("invalid structured participant response")
+        self.usage = usage
+
+
+_CHAT = "https://api.fireworks.ai/inference/v1/chat/completions"
+_OUTPUTS = {
+    "impression": FirstImpression,
+    "action": ParticipantAction,
+    "interview": Interview,
+}
+_MAX_RESPONSE_BYTES = 1_000_000
+
+
+def validate_model(model: str) -> str:
+    if not isinstance(model, str) or not re.fullmatch(
+        r"accounts/fireworks/models/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model
+    ):
+        raise ValueError("expected a canonical Fireworks serverless model ID")
+    return model
+
+
+def _payload(view, output_type, max_tokens, model):
+    validate_model(model)
+    if type(max_tokens) is not int or max_tokens < 1:
+        raise ValueError("expected a positive output token limit")
+    # Check the actual bytes being projected, including copied Pydantic views.
+    view = agents.View.model_validate(view.model_dump())
+    if _OUTPUTS[view.stage] is not output_type:
+        raise ValueError("wrong participant output type for this stage")
+    text, image = agents.public_input(view)[0]["content"]
+    schema = output_type.model_json_schema()
+    # Unused action arguments are explicitly null in the v3 prompt.
+    schema["required"] = list(schema["properties"])
+    for field in schema["properties"].values():
+        field.pop("default", None)
+    instructions = agents.instructions("participant", version=3)
+    return {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": instructions
+                + "\nReturn a single JSON object matching the response schema.",
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": text["text"]},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": image["image_url"], "detail": "high"},
+                    },
+                ],
+            },
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": output_type.__name__,
+                "strict": True,
+                "schema": schema,
+            },
+        },
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        "stream": False,
+    }
+
+
+def _unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
+def _parse(raw, output_type, model, token):
+    try:
+        body = json.loads(raw, object_pairs_hook=_unique)
+        ref = body["id"]
+        counts = body["usage"]
+        prompt, completion = counts["prompt_tokens"], counts["completion_tokens"]
+        if (
+            body["model"] != model
+            or not re.fullmatch(r"[A-Za-z0-9._:-]{1,256}", ref)
+            or token in ref
+            or any(
+                type(n) is not int or not 0 < n < 2**63 for n in (prompt, completion)
+            )
+            or type(counts["total_tokens"]) is not int
+            or counts["total_tokens"] != prompt + completion
+        ):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise InferenceError(
+            "missing or inconsistent Fireworks usage receipt"
+        ) from None
+
+    try:
+        [choice] = body["choices"]
+        message = choice["message"]
+        if (
+            choice["finish_reason"] != "stop"
+            or message["role"] != "assistant"
+            or message.get("tool_calls")
+            or message.get("function_call")
+            or message.get("refusal")
+        ):
+            raise ValueError
+        fields = json.loads(message["content"], object_pairs_hook=_unique)
+        output = output_type.model_validate(fields, strict=True)
+        if (
+            output.model_fields_set != set(output_type.model_fields)
+            or token in output.model_dump_json()
+        ):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise InvalidOutput(Usage(model, prompt, completion, ref)) from None
+    return agents.ModelCall(output, model, prompt, completion, ref)
+
+
+class Fireworks:
+    """Use an exchanged bearer in memory, with a fresh client for each call."""
+
+    def __init__(self, token: str):
+        if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+            raise ValueError("expected a Fireworks bearer token")
+        self._token = token
+
+    async def invoke(self, view, output_type, max_tokens, *, model):
+        payload = _payload(view, output_type, max_tokens, model)
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept-Encoding": "identity",
+        }
+        data = bytearray()
+        try:
+            async with (
+                httpx2.AsyncClient(
+                    timeout=60, follow_redirects=False, trust_env=False
+                ) as client,
+                client.stream("POST", _CHAT, headers=headers, json=payload) as response,
+            ):
+                if response.status_code != 200:
+                    raise InferenceError(
+                        "Fireworks inference request failed",
+                        status_code=response.status_code,
+                    )
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise InferenceError("unexpected Fireworks response encoding")
+                async for chunk in response.aiter_bytes():
+                    if len(data) + len(chunk) > _MAX_RESPONSE_BYTES:
+                        raise InferenceError("oversized Fireworks response")
+                    data.extend(chunk)
+        except (httpx2.HTTPError, httpx2.InvalidURL, httpx2.StreamError, OSError):
+            raise InferenceError("Fireworks inference transport failed") from None
+        return _parse(data, output_type, model, self._token)

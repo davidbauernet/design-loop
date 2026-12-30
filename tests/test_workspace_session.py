@@ -9,11 +9,15 @@ import pytest
 
 from design_loop import config, research
 from design_loop.adapters import (
+    agents,
     build,
+    participant,
     penny_workspace,
     workspace_build,
     workspace_session,
 )
+from design_loop.evaluation import FirstImpression, Interview
+from design_loop.models import ParticipantAction
 from design_loop.storage import ConflictError, IntegrityError, json_data
 
 PROFILE = build.ROOT / "examples/profile"
@@ -55,10 +59,16 @@ def bind(assignment, info, attempt):
     )
 
 
-def drive(assignment, binding, folder, reports, cfg, *, interrupt=False):
+def drive(assignment, binding, folder, reports, cfg, *, interrupt=False, calls=None):
     directory = research.attempt_directory(reports, binding)
     receipt = workspace_session.run(
-        assignment, binding, folder, directory, interrupt=interrupt, limits=cfg.limits
+        assignment,
+        binding,
+        folder,
+        directory,
+        interrupt=interrupt,
+        limits=cfg.limits,
+        calls=calls,
     )
     (directory / "result.json").write_text(json_data(receipt))
     validated, evidence = research.validate_attempt(
@@ -193,4 +203,135 @@ def test_foreign_build_fails_before_opening_a_context(candidate, tmp_path):
     output = tmp_path / "attempt"
     with pytest.raises(ConflictError, match="pinned Penny release"):
         workspace_session.run(panel[0], binding, folder, output)
+    assert not output.exists()
+
+
+def test_blind_participant_uses_only_rendered_packets_and_untrusted_self_report(
+    candidate, tmp_path, monkeypatch
+):
+    folder, info, cfg, panel = candidate
+    assignment = panel[0].model_copy(
+        update={
+            "persona": panel[0].persona.model_copy(
+                update={"evidence": ["private-canary"]}
+            )
+        }
+    )
+    binding = bind(assignment, info, 1).model_copy(update={"adapter": "sdk"})
+    reports = tmp_path / "reports"
+    path = research.attempt_directory(reports, binding)
+    locked = path / "first-impression.json"
+    views = []
+    choices = iter(
+        [
+            {"action": "click", "x": 99999, "y": 0},  # Invalid model coordinates.
+            {"action": "type", "value": "Example"},  # No focused field.
+            {"action": "key", "value": "Tab"},
+            {"action": "complete"},  # The fixture, not this claim, decides success.
+        ]
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("inference consulted the scripted fixture or reference geometry")
+
+    monkeypatch.setattr(workspace_session, "_clicks", forbidden)
+    monkeypatch.setattr(workspace_session, "ScriptedPenny", forbidden)
+    monkeypatch.setattr(research, "scripted_inputs", forbidden)
+
+    class OfflineCalls:
+        checks = 0
+
+        def check(self):
+            self.checks += 1
+
+        def call(self, view, output_type):
+            assert isinstance(view, agents.View)
+            views.append(view)
+            if view.stage == "impression":
+                assert output_type is FirstImpression and not locked.exists()
+                return FirstImpression(
+                    offering="Budgeting",
+                    audience="Individuals",
+                    first_action="Read",
+                    noticed=[],
+                )
+            assert json.loads(locked.read_text())["offering"] == "Budgeting"
+            if view.stage == "action":
+                assert output_type is ParticipantAction
+                return ParticipantAction(
+                    **next(choices),
+                    observation="I can see a summary.",
+                    expectation="More details.",
+                )
+            assert output_type is Interview
+            return Interview(
+                helped="Summary",
+                confusion="Next step",
+                needed="Help",
+                would_continue=False,
+                trust_rating=2,
+            )
+
+    calls = OfflineCalls()
+    _, raw, attempt, evidence = drive(
+        assignment, binding, folder, reports, cfg, calls=calls
+    )
+    assert calls.checks and attempt.counted and raw["outcome"] == "failed"
+    assert not raw["proof"]["verified"]
+    assert raw["actions"] == 1 and raw["events"][0]["value"] == "Tab"
+    assert "repair-1.png" in evidence and "participant-inputs.json" in evidence
+    assert [v.stage for v in views] == ["impression", *["action"] * 4, "interview"]
+    assert views[2].action_feedback == participant.VIEWPORT_FEEDBACK
+    assert views[3].action_feedback == participant.BROWSER_FEEDBACK
+    assert [item["action"] for item in views[-1].history] == ["key", "complete"]
+    audit_path = path / "participant-inputs.json"
+    audit = json.loads(audit_path.read_text())
+    for view, row in zip(views, audit, strict=True):
+        assert row["text"] == view.model_dump(
+            mode="json", exclude={"image"}, exclude_none=True
+        )
+        assert view.image.startswith("data:image/png;base64,")
+    assert set(audit[0]["text"]) == {"profile", "device", "viewport", "stage"}
+    assert "Product Designer" not in json.dumps(audit[0])
+    assert all(v.goal == assignment.scenario.goal for v in views[1:])
+    for secret in (
+        "private-canary",
+        assignment.scenario.outcome_check,
+        assignment.scenario.fixture_ref,
+        assignment.scenario.destinations[0],
+        binding.session,
+        binding.assignment,
+        binding.build_digest,
+        "viewport_token",
+        "edit-profile",
+        "tab-professional",
+        "recurring",
+    ):
+        assert secret not in json.dumps(audit)
+
+    audit[3]["text"]["action_feedback"] = "Visit the hidden editor"
+    audit_path.write_text(json_data(audit))
+    with pytest.raises(IntegrityError, match="repair feedback"):
+        workspace_session.verify_inputs(assignment, raw, path)
+
+
+def test_provider_never_falls_back_to_fixture_or_runs_in_scripted_mode(
+    candidate, tmp_path
+):
+    folder, info, _, panel = candidate
+    scripted = bind(panel[0], info, 1)
+    sdk = scripted.model_copy(update={"adapter": "sdk"})
+    output = tmp_path / "attempt"
+    with pytest.raises(ConflictError, match="inference channel"):
+        workspace_session.run(panel[0], sdk, folder, output)
+    with pytest.raises(ConflictError, match="inference channel"):
+        workspace_session.run(panel[0], scripted, folder, output, calls=object())
+    with pytest.raises(ConflictError, match="development"):
+        workspace_session.run(
+            panel[0].model_copy(update={"cohort": "holdout"}),
+            sdk,
+            folder,
+            output,
+            calls=object(),
+        )
     assert not output.exists()

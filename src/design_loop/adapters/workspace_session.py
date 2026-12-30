@@ -1,4 +1,4 @@
-"""Run the registered offline Penny participant fixture through the public browser protocol."""
+"""Run scripted or blinded Penny participants through the same public browser protocol."""
 
 from __future__ import annotations
 
@@ -109,14 +109,16 @@ def _check_assignment(assignment: Assignment, binding: research.SessionBinding):
             assignment.device,
             assignment.device,
         )
-        or binding.adapter != "scripted"
+        or binding.adapter not in {"scripted", "sdk"}
+        or binding.kind != "iteration"
+        or assignment.cohort == "holdout"
         or assignment.scenario.fixture_ref != "profile.penny.v1"
         or assignment.scenario.start_path != "/"
         or assignment.scenario.outcome_check != research.PILOT_CHECK
         or assignment.scenario.destinations != [research.PILOT_DESTINATION]
     ):
         raise ConflictError(
-            "participant assignment does not match the scripted Penny fixture"
+            "participant assignment does not match the development Penny fixture"
         )
 
 
@@ -182,18 +184,8 @@ class ScriptedPenny:
                 ),
             ]
         self.actions = iter(actions)
-        self.inputs = []
 
     def __call__(self, view, output_type):
-        text, image = agents.public_input(view)[0]["content"]
-        png = base64.b64decode(image["image_url"].split(",", 1)[1], validate=True)
-        self.inputs.append(
-            {
-                "at": utc_now(),
-                "text": json.loads(text["text"]),
-                "viewport_sha256": sha256(png).hexdigest(),
-            }
-        )
         if view.stage == "impression" and output_type is FirstImpression:
             return self.impression
         if view.stage == "action" and output_type is ParticipantAction:
@@ -233,12 +225,7 @@ def _verify_inputs(assignment, raw, directory):
     terminal = raw["terminal"]
     if not isinstance(entries, list):
         raise IntegrityError("invalid participant input log")
-    action_count = len(entries) - 2
-    extra = action_count - len(events)
-    if (terminal and extra != 1) or (
-        not terminal and extra != 0 and (raw["outcome"], extra) != ("limit", 1)
-    ):
-        raise IntegrityError("participant inputs differ from the recorded actions")
+    sdk = raw["binding"]["adapter"] == "sdk"
     device = default_devices()[assignment.device]
     public = {
         "profile": json.dumps(research.public_profile(assignment), ensure_ascii=False),
@@ -251,11 +238,17 @@ def _verify_inputs(assignment, raw, directory):
     locked = _timestamp(raw["capture"]["impression_at"])
     image_hashes: dict[str, str] = {}
 
-    def check(index, stage, *, earliest=None, latest_time=None):
+    index = 0
+
+    def check(stage, *, earliest=None, latest_time=None, feedback=None):
+        nonlocal index
         row = entries[index]
+        index += 1
         expected = public | {"stage": stage}
         if stage != "impression":
             expected |= goal | {"history": history[-10:]}
+        if feedback is not None:
+            expected["action_feedback"] = feedback
         if set(row) != {"at", "text", "viewport_sha256"} or row["text"] != expected:
             raise IntegrityError(
                 f"participant {stage} packet contains unexpected content"
@@ -275,15 +268,38 @@ def _verify_inputs(assignment, raw, directory):
             raise IntegrityError(f"participant {stage} packet is out of order")
         return at
 
-    check(0, "impression", latest_time=locked)
+    check("impression", latest_time=locked)
     previous = locked
-    for index, event in enumerate(events, 1):
-        if event["before"] != latest:
+    repairs = set()
+    proposals = events + [terminal] if terminal else events
+    for event in proposals:
+        observed = _timestamp(event["timestamp"])
+        sent = check("action", earliest=previous, latest_time=observed)
+        # A rejected proposal consumes a call, never an executed action. Only
+        # a browser rejection replaces the frame and rotates its private token.
+        while sdk and "action_feedback" in entries[index]["text"]:
+            feedback = entries[index]["text"]["action_feedback"]
+            if feedback == participant.BROWSER_FEEDBACK:
+                kind = "browser"
+                latest = "repair-1.png"
+            elif feedback in (
+                participant.FORMAT_FEEDBACK,
+                participant.VIEWPORT_FEEDBACK,
+            ):
+                kind = "model"
+            else:
+                raise IntegrityError("unexpected participant repair feedback")
+            if kind in repairs:
+                raise IntegrityError("participant repair limit exceeded")
+            repairs.add(kind)
+            sent = check(
+                "action", earliest=sent, latest_time=observed, feedback=feedback
+            )
+        before = event["screenshot"] if event is terminal else event["before"]
+        if before != latest:
             raise IntegrityError(
                 "participant action viewport differs from its prior screenshot"
             )
-        observed = _timestamp(event["timestamp"])
-        check(index, "action", earliest=previous, latest_time=observed)
         history.append(
             {
                 "action": event["action"],
@@ -291,27 +307,20 @@ def _verify_inputs(assignment, raw, directory):
                 "expectation": event["expectation"][:300],
             }
         )
-        latest = event["after"]
+        if event is not terminal:
+            latest = event["after"]
         previous = observed
-    if terminal:
-        observed = _timestamp(terminal["timestamp"])
-        if terminal["screenshot"] != latest:
-            raise IntegrityError(
-                "terminal action viewport differs from its prior screenshot"
-            )
-        check(action_count, "action", earliest=previous, latest_time=observed)
-        history.append(
-            {
-                "action": terminal["action"],
-                "observation": terminal["observation"][:300],
-                "expectation": terminal["expectation"][:300],
-            }
-        )
-        previous = observed
-    elif extra:
-        # Time can expire on receipt of the next proposed action, before executing it.
-        previous = check(action_count, "action", earliest=previous)
-    check(action_count + 1, "interview", earliest=previous)
+    if (
+        not sdk
+        and not terminal
+        and raw["outcome"] == "limit"
+        and index == len(entries) - 2
+    ):
+        # A scripted run can time out just before executing the next action.
+        previous = check("action", earliest=previous)
+    if index != len(entries) - 1:
+        raise IntegrityError("participant inputs differ from the recorded actions")
+    check("interview", earliest=previous)
 
 
 def run(
@@ -322,9 +331,12 @@ def run(
     *,
     interrupt: bool = False,
     limits: Limits | None = None,
+    calls: participant.Calls | None = None,
 ) -> dict:
     """Produce a raw attempt receipt. The controller journals and seals its result."""
     _check_assignment(assignment, binding)
+    if (binding.adapter == "sdk") != (calls is not None):
+        raise ConflictError("participant adapter and inference channel do not match")
     folder, info = _candidate(folder, binding)
     output = Path(os.path.abspath(output))
     if output.resolve() != output or output.is_relative_to(folder):
@@ -342,10 +354,30 @@ def run(
 
     def check():
         if monotonic() >= deadline:
-            raise TimeoutError("scripted participant browser exceeded its deadline")
+            raise TimeoutError("participant browser exceeded its deadline")
+        if calls is not None:
+            calls.check()
 
-    fixture = research.scripted_inputs(assignment, edition=1)
-    script = ScriptedPenny(fixture, _clicks(folder, assignment, *dimensions))
+    if calls is None:
+        fixture = research.scripted_inputs(assignment, edition=1)
+        respond = ScriptedPenny(fixture, _clicks(folder, assignment, *dimensions))
+    else:
+        respond = calls.call
+
+    inputs = []
+
+    def audited_call(view, output_type):
+        text, image = agents.public_input(view)[0]["content"]
+        png = base64.b64decode(image["image_url"].split(",", 1)[1], validate=True)
+        inputs.append(
+            {
+                "at": utc_now(),
+                "text": json.loads(text["text"]),
+                "viewport_sha256": sha256(png).hexdigest(),
+            }
+        )
+        return respond(view, output_type)
+
     output.mkdir(parents=True, mode=0o700)
     options = {
         "output_dir": str(output),
@@ -362,20 +394,30 @@ def run(
         "video": True,
         "binding": binding.model_dump(mode="json"),
     }
-    with participant.BrowserSession(check) as browser:
-        opened = browser.request("open", **options)
-        if interrupt:
-            # Capture and close the actual context before the participant is invoked.
-            receipt = browser.request("finish", session=opened["session"])
-            receipt["error"] = (
-                "Intentional interruption after initial viewport and before first impression."
-            )
-        else:
-            receipt = participant.run_session(
-                browser, script, output, assignment, options, dimensions, opened=opened
-            )
+    try:
+        with participant.BrowserSession(check) as browser:
+            opened = browser.request("open", **options)
+            if interrupt:
+                # Capture and close the actual context before the participant is invoked.
+                receipt = browser.request("finish", session=opened["session"])
+                receipt["error"] = (
+                    "Intentional interruption after initial viewport and before first impression."
+                )
+            else:
+                receipt = participant.run_session(
+                    browser,
+                    audited_call,
+                    output,
+                    assignment,
+                    options,
+                    dimensions,
+                    opened=opened,
+                )
+    finally:
+        # Preserve the public packets for interrupted inference as private
+        # audit material. Only the controller can validate and count a receipt.
+        with (output / _INPUT_LOG).open("x", encoding="utf-8") as stream:
+            stream.write(json_data(inputs))
     _candidate(folder, binding)
-    with (output / _INPUT_LOG).open("x", encoding="utf-8") as stream:
-        stream.write(json_data(script.inputs))
     receipt["artifact_paths"]["participant_inputs"] = _INPUT_LOG
     return receipt
