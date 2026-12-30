@@ -58,12 +58,20 @@ def _locked_development(c: Workspace, assignments: list[Assignment]) -> None:
         )
 
 
-def _qa_inputs(c: Workspace):
-    release = c.read("release", c.iid)
-    saved = c.read("qa_receipt", c.iid)
-    if not release or not saved or release["report"] != c.doc("fidelity")["id"]:
+def _qa_inputs(c: Workspace, archive=None):
+    def read(kind):
+        return archive[kind] if archive else c.read(kind, c.iid)
+
+    release = read("release")
+    saved = read("qa_receipt")
+    if (
+        not release
+        or not saved
+        or release["report"]
+        != (archive["refs"]["fidelity"] if archive else c.doc("fidelity")["id"])
+    ):
         raise ConflictError("synthesis requires a released, measured candidate")
-    fidelity = contracts.FidelityReport.model_validate(c.read("fidelity", c.iid))
+    fidelity = contracts.FidelityReport.model_validate(read("fidelity"))
     details = saved["details"]
     summary = saved["summary"]
     binding = details["binding"]
@@ -370,17 +378,27 @@ def synthesize(
     assignments: list[Assignment],
     evidence: dict[str, list[dict]],
     output: Path,
+    *,
+    validation=None,
 ) -> tuple[RoundReport, list[dict]]:
-    """Recompute the scripted development report and review records without writing files."""
-    _locked_development(c, assignments)
+    """Recompute one development or independent validation report without writing files."""
+    if validation is None:
+        _locked_development(c, assignments)
+    elif (
+        assignments != c.panel(c.iteration, holdout=True)
+        or not assignments
+        or any(a.cohort != "holdout" for a in assignments)
+    ):
+        raise ConflictError("validation requires the locked holdout roster")
     if c.config.agent_adapter != "scripted":
         raise ConflictError("workspace synthesis currently requires scripted fixtures")
     root = c.root.resolve()
     output = output.absolute()
     if output.resolve() != output or not output.is_relative_to(root):
         raise IntegrityError("round evidence path must remain inside the project")
-    release, qa_directory, gates, checks, qa_receipt = _qa_inputs(c)
-    frames = _frames(CanvasManifest.model_validate(c.read("canvas", c.iid)))
+    release, qa_directory, gates, checks, qa_receipt = _qa_inputs(c, validation)
+    canvas = validation["canvas"] if validation else c.read("canvas", c.iid)
+    frames = _frames(CanvasManifest.model_validate(canvas))
     records: list[WorkspaceFinding] = []
 
     def summarize(roster, attempts, gates):
@@ -405,13 +423,13 @@ def synthesize(
         gates=gates,
         accessibility=checks,
         output_dir=output,
-        edition=c.iteration["number"],
-        **workspace_history.comparisons(c),
+        edition=validation["number"] if validation else c.iteration["number"],
+        **({} if validation else workspace_history.comparisons(c)),
         run_id=c.rid,
-        iteration_id=c.iid,
+        iteration_id=validation["iteration"] if validation else c.iid,
         build_ref=release["commit"],
         build_digest=release["build_digest"],
-        kind="iteration",
+        kind="validation" if validation else "iteration",
         qa_receipt=qa_receipt,
         qa_directory=qa_directory,
         summarize=summarize,

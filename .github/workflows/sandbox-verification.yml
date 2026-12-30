@@ -2,7 +2,7 @@ name: Sandbox verification
 
 on:
   push:
-    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review, phase5-archives]
+    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review, phase5-archives, phase6a-validation]
   pull_request:
     paths:
       - .github/workflows/sandbox-verification.yml
@@ -10,6 +10,7 @@ on:
       - scripts/phase3.py
       - scripts/phase4.py
       - scripts/phase5.py
+      - scripts/phase6a.py
       - scripts/penny-frame-smoke.mjs
       - src/design_loop/**
       - tests/**
@@ -67,7 +68,7 @@ jobs:
           PROFILE
           fi
 
-      - name: Verify isolation, Edit Profile, research, review and archives
+      - name: Verify isolation, Edit Profile, research, archives and holdout validation
         shell: bash
         run: |
           mkdir -p test-results/phase1

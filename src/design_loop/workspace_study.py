@@ -11,6 +11,10 @@ def folder(c):
     return c.ledger.artifacts.resolve(f"runs/{c.rid}/{c.iid}/research")
 
 
+def validation_folder(c, iid):
+    return c.ledger.artifacts.resolve(f"runs/{c.rid}/{iid}/validation")
+
+
 def roster(c):
     saved = c.read("roster", str(c.iteration["number"]))
     if not saved:
@@ -59,12 +63,26 @@ def inputs(c):
 
 
 def collect(c):
-    from .adapters import workspace_session
-
     release.verify(c)
     panel, plan, tested = inputs(c)
+    collect_panel(
+        c,
+        c.iid,
+        panel,
+        tested,
+        c.read("candidate", c.iid)["info"],
+        folder(c) / "reports",
+        "iteration",
+        plan["retry_assignment"],
+    )
+    if not c.apply_control():
+        c.advance("SYNTHESIZING", "development session attempts recorded")
+
+
+def collect_panel(c, iid, panel, tested, info, output, kind, retry_assignment=None):
+    from .adapters import workspace_session
+
     production = c.ledger.artifacts.resolve(tested["bundle_path"]).parent
-    info = c.read("candidate", c.iid)["info"]
     limits = c.config.limits
 
     def verify():
@@ -77,28 +95,28 @@ def collect(c):
             production,
             staging,
             limits=limits,
-            interrupt=a.id == plan["retry_assignment"] and binding.attempt == 1,
+            interrupt=a.id == retry_assignment and binding.attempt == 1,
         )
 
     pilot.collect_attempts(
         c,
-        c.iid,
+        iid,
         panel,
         tested,
-        folder(c) / "reports",
-        "iteration",
+        output,
+        kind,
         verify,
         worker,
         capture_interrupted=True,
     )
-    if not c.apply_control():
-        c.advance("SYNTHESIZING", "development session attempts recorded")
 
 
-def evidence(c, panel, tested):
+def evidence(c, panel, tested, *, validation=None):
     """Recover only receipts bound to the assigned session and its journal."""
     from .adapters import workspace_session
 
+    iid = validation or c.iid
+    root = validation_folder(c, iid) if validation else folder(c)
     assignments = {a.id: a for a in panel}
     data = {a.id: [] for a in panel}
     contexts = set()
@@ -106,8 +124,8 @@ def evidence(c, panel, tested):
         """SELECT a.id AS aid,a.build,s.id AS sid,s.attempt,s.counted,s.outcome,d.body
         FROM assignments a JOIN sessions s ON s.assignment=a.id
         LEFT JOIN documents d ON d.id=s.result AND d.run=? AND d.iteration=a.iteration
-        WHERE a.iteration=? ORDER BY a.id, s.attempt""",
-        (c.rid, c.iid),
+        WHERE a.iteration=? AND (a.cohort='holdout')=? ORDER BY a.id, s.attempt""",
+        (c.rid, iid, bool(validation)),
     ):
         if (
             not row["body"]
@@ -133,7 +151,7 @@ def evidence(c, panel, tested):
             workspace_session.verify_inputs(
                 assignments[row["aid"]],
                 raw,
-                research.attempt_directory(folder(c) / "reports", binding),
+                research.attempt_directory(root / "reports", binding),
             )
         context = (raw.get("capture") or {}).get("context")
         if context:

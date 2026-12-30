@@ -7,7 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
 
-from . import config, workspace, workspace_study
+from . import config, workspace, workspace_study, workspace_validation
 from .adapters import penny_workspace as penny
 from .heartbeat import heartbeat
 from .storage import ConflictError, LeaseError, json_data, new_id
@@ -67,9 +67,14 @@ def dispatch(args, ledger, pid):
     if cmd == "report":
         from . import workspace_feedback
 
-        return workspace_feedback.show(
-            workspace.Workspace(ledger, rid, pid), args.finding, args.threads
-        ), 0
+        run = workspace.Workspace(ledger, rid, pid)
+        report = workspace_feedback.show(run, args.finding, args.threads)
+        if result := workspace_validation.summary(run):
+            report["validation"] = {
+                **result,
+                "path": str(ledger.artifacts.resolve(result["index"])),
+            }
+        return report, 0
     if cmd in ("status", "inbox"):
         run = workspace.Workspace(ledger, rid, pid)
         status = run.status()
@@ -97,7 +102,14 @@ def dispatch(args, ledger, pid):
 
             scene = load(ledger, run.iid)
             selection = run.read("selection", run.iid)
-            if selection:
+            validation = None
+            if scene["decision"]["action"] == "select":
+                winner = workspace_validation.selected(run, scene)
+                if run.read("validation_dispatch", run.iid):
+                    validation = workspace_validation.audit(run, winner)
+                elif run.run["phase"] != "VALIDATING":
+                    raise ConflictError("missing validation dispatch")
+            elif selection:
                 from . import workspace_history
 
                 ranking = workspace_history.rank(
@@ -113,7 +125,8 @@ def dispatch(args, ledger, pid):
                 "commit": scene["commit"],
                 "artifacts": len(scene["inventory"]),
                 "research": workspace_study.summary(run),
-                "selection": selection,
+                "selection": workspace_validation.selection(run, validation),
+                "validation": validation,
             }, 0
         audit = release.verify(run)
         if run.read("study_report", run.iid):
@@ -127,6 +140,7 @@ def dispatch(args, ledger, pid):
         "answer",
         "build",
         "study",
+        "validate",
         "feedback",
         "review",
     ):

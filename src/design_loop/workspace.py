@@ -19,6 +19,7 @@ from . import (
     workspace_history,
     workspace_qa,
     workspace_study,
+    workspace_validation,
 )
 from .adapters import agents, authoring, build
 from .adapters import penny_workspace as penny
@@ -497,7 +498,9 @@ class Workspace(RunContext):
             elif phase == "FINALIZING":
                 workspace_history.finalize(self)
             elif phase == "VALIDATING":
-                break
+                if not self.read("validation_dispatch", self.iid):
+                    break
+                workspace_validation.collect(self)
             elif phase == "AWAITING_CLARIFICATION" and self.read("revision", self.iid):
                 # This fixture revision preserves the entry paths. Rebind the
                 # existing decision to the new spec through a fresh job.
@@ -519,7 +522,8 @@ class Workspace(RunContext):
             elif phase == "SYNTHESIZING":
                 workspace_study.synthesize(self)
             elif phase == "AWAITING_REVIEW":
-                workspace_study.publish(self)
+                if not self.read("validation", self.iid):
+                    workspace_study.publish(self)
                 break
             elif phase in ("AWAITING_CLARIFICATION", "TESTING") or self.read(
                 "handoff", self.iid
@@ -578,7 +582,16 @@ class Workspace(RunContext):
         if run["phase"] == "FINALIZING" and actions:
             actions = ["resume"]
         review = workspace_study.summary(self)
-        if run["phase"] == "AWAITING_REVIEW" and review:
+        validation = workspace_validation.summary(self)
+        if active and run["phase"] == "VALIDATING":
+            actions.append(
+                "resume" if self.read("validation_dispatch", self.iid) else "validate"
+            )
+        if run["phase"] == "AWAITING_REVIEW" and validation:
+            if active:
+                actions.append("review")
+            pending.append({"key": "validation", **validation})
+        elif run["phase"] == "AWAITING_REVIEW" and review:
             if active:
                 actions.extend(
                     ["feedback", "review"] if review["index"] else ["resume"]
@@ -606,7 +619,9 @@ class Workspace(RunContext):
             "parent": self.iteration["parent"],
             "iteration_number": self.iteration["number"],
             "branch": self.config.branch,
-            "selection": self.read("selection", self.iid),
+            "selection": workspace_validation.selection(self, validation),
+            "validation": validation,
+            "validation_decision": self.read("validation_decision", self.iid),
             "revision_source": self.read("revision", self.iid),
             "execution": "sandboxed-fixture" if self.sandboxed else "scripted-fixture",
             "handoff": self.read("handoff", self.iid),
@@ -619,7 +634,11 @@ class Workspace(RunContext):
                 return {}
             if cmd not in self.status()["next_actions"]:
                 raise ConflictError("operation unavailable at this checkpoint")
+            if cmd == "validate":
+                return workspace_validation.begin(self)
             if cmd == "review":
+                if self.read("validation", self.iid):
+                    return workspace_validation.finish(self, data)
                 return workspace_history.decide(self, data)
             if cmd == "study":
                 return workspace_study.begin(self, data["retry_drill"])

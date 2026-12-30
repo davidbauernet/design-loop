@@ -646,6 +646,7 @@ def render(
     canvas: dict,
     qa: Path,
     sessions: Path,
+    selected_archive: dict | None = None,
 ) -> None:
     """Publish a portable page beside the referenced private workspace evidence."""
     manifest = CanvasManifest.model_validate(canvas)
@@ -711,11 +712,20 @@ def render(
         if report.participant_adapter == "scripted"
         else "Model simulation"
     )
+    heading = "Edit Profile research"
+    description = "Review the exact screens and evidence from this Penny study."
+    if selected_archive:
+        heading = "Independent validation"
+        description = (
+            f"Reserved profiles tested {_esc(selected_archive['branch'])} / {selected_archive['number']:03d}. "
+            "These results are separate from development. "
+            f'<a href="{quote(os.path.relpath(selected_archive["board"], start=output))}">View the selected development study</a>'
+        )
     page = f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' file:; media-src 'self' file:; base-uri 'none'; form-action 'none'">
-<title>Penny Edit Profile · Research review</title><style>{STYLE}</style></head>
+<title>Penny · {heading}</title><style>{STYLE}</style></head>
 <body>
 <a class="skip" href="#main">Skip to the research report</a>
 <header class="top"><div class="brand">penny<span>.</span></div><nav aria-label="Report sections">
@@ -724,8 +734,8 @@ def render(
 <main id="main">
 <section class="hero" aria-labelledby="page-title"><div class="hero-text">
 <p class="eyebrow">{_esc(adapter)} · {_esc(_label(report.kind))} {report.edition:02d}</p>
-<h1 id="page-title">Edit Profile research</h1>
-<p>Review the exact screens and evidence from this Penny study.</p>
+<h1 id="page-title">{heading}</h1>
+<p>{description}</p>
 </div><div class="build"><span>Production revision</span><code title="{_esc(build)}">{_esc(build[:12])}</code></div></section>
 <div class="metrics">{kpis}</div>
 <section id="board" aria-labelledby="board-title">

@@ -60,6 +60,7 @@ def parser():
         "answer",
         "build",
         "study",
+        "validate",
         "feedback",
         "review",
         "retry",
@@ -443,7 +444,7 @@ def dispatch(args):
             from . import workspace_cli
 
             return workspace_cli.dispatch(args, ledger, pid)
-        if cmd in ("build", "study", "feedback"):
+        if cmd in ("build", "study", "validate", "feedback"):
             raise ValueError(f"{cmd} requires a workspace run")
         if cmd == "verify":
             return controller.Controller(ledger, args.run_id, pid).audit_run(), 0

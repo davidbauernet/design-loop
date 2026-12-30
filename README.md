@@ -1,6 +1,6 @@
 # Design loop
 
-Run the [Phase 5 archive exercise](#phase-5-archives-and-retesting) to take the Truecanvas handoff through supervised review, revision, retesting and selection, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
+Run the [Phase 6A validation exercise](#phase-6a-independent-validation) to take the Truecanvas handoff through supervised review, revision, retesting, selection and independent validation, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
 
 **Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
 
@@ -21,6 +21,27 @@ design-loop doctor --offline
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker uses the full Playwright Chromium build for headless QA to preserve fractional text widths. Install it with the command above. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
 
+## Phase 6A independent validation
+
+Run `python scripts/phase6a.py` to exercise a fresh scripted Penny project from the initial brief through validation. Add `--sandbox-jobs` on a provisioned host. To continue a completed Phase 5 exercise, use `python scripts/phase6a.py --phase5 PATH_TO_PHASE5_JSON` in the same project environment. This consumes that exercise's reserved panel. The drill interrupts collection after the first committed attempt, resumes with fresh browser contexts, rejects duplicate dispatch and verifies a restored backup.
+
+For normal use, inspect the selection at `VALIDATING` and run the following commands with the current revision and a new UUID. Validation tests the exact selected archive, including when an earlier version wins. This supervised step uses the eight reserved synthetic profiles on the default Penny study. It does not rebuild the prototype.
+
+```sh
+design-loop status RUN_ID --json
+design-loop validate RUN_ID --expected-revision N --request-id UUID --json
+design-loop report RUN_ID --json
+design-loop verify RUN_ID --json
+```
+
+Open `validation.path` from the report for the separate holdout evidence. The original development report remains at `path`. Verification checks the selected archive and recomputes validation from the recorded attempts. In a blocked run inspect the reason and resume with the current revision. Retry a lost response with the original request ID and inputs.
+
+A pass ends at `COMPLETE`. A missed threshold or critical issue requires review. Incomplete coverage withholds the aggregate. In either case the run returns to `AWAITING_REVIEW`. Use `validation.review_id` and `validation.review_revision` from status to close it after review. The outcome stays visible. Further testing requires a fresh run with a new reservation.
+
+```sh
+design-loop review RUN_ID --action finish --target VALIDATION_REVIEW_ID --target-revision REVIEW_REV --reason "Reviewed the holdout findings" --expected-revision N --request-id UUID --json
+```
+
 ## Phase 5 archives and retesting
 
 Run `python scripts/phase5.py` from the repository root. On a provisioned sandbox host, add `--sandbox-jobs`. To continue the same private project from a completed Phase 4 exercise, pass `--phase4 PATH_TO_PHASE4_JSON` instead. This consumes the review checkpoint and creates an editorial fork. The script supplies synthetic operator decisions only for the demonstration.
@@ -39,7 +60,7 @@ design-loop report RUN_ID --json
 design-loop review RUN_ID --action select --candidate ITERATION_ID --target REVIEW_ID --target-revision REVIEW_REV --reason "Select for independent validation" --expected-revision N --request-id UUID --json
 ```
 
-The child preserves CLR-001 and links the previous decision, discussion, acceptance check and observed discovery counts. Inspect `research.retest` and `research.comparisons`. Only the leading eligible version in the run can enter `VALIDATING`. The selection records each alternative and keeps the branch head at the newest frozen iteration. Phase 6 owns the separate holdout. To archive the tested release and close development without validation, use `--action finish` with the same review fences and omit `--candidate`.
+The child preserves CLR-001 and links the previous decision, discussion, acceptance check and observed discovery counts. Inspect `research.retest` and `research.comparisons`. Only the leading eligible version in the run can enter `VALIDATING`. The selection records each alternative and keeps the branch head at the newest frozen iteration. Use [independent validation](#phase-6a-independent-validation) for the separate holdout. To archive the tested release and close development without validation, use `--action finish` with the same review fences and omit `--candidate`.
 
 ### Inspect or fork an archive
 
@@ -180,7 +201,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 ### GitHub Actions verification
 
-[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller`, `phase3-edit-profile`, `phase4-research-review` and `phase5-archives` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
+[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller`, `phase3-edit-profile`, `phase4-research-review`, `phase5-archives` and `phase6a-validation` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads a temporary AppArmor profile that permits namespace creation for a root-owned copy of Bubblewrap. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
 
 Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the production and study summaries in `phase3.json` and `phase4.json` and the service log. A missing controller or failed probe blocks verification. The workflow requests read-only repository access and never enables untrusted agent dispatch.
 

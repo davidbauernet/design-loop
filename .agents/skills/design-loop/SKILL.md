@@ -83,6 +83,16 @@ design-loop start penny --from-iteration ITERATION_ID --branch editorial --offli
 
 Select only the eligible winner authorized for validation. Report the pending holdout separately. An explicit finish decision closes development without validation. Fork on a new branch and preserve the parent's sandbox setting. During interrupted publication, resume from the recorded intent. Never move refs manually or substitute a current app for missing evidence.
 
+## Validate the selected archive
+
+At `VALIDATING`, confirm the selected iteration and remaining budget. The following command consumes the reserved synthetic profiles once. Run it only for an authorized validation. Keep development and validation results separate.
+
+```bash
+design-loop validate RUN_ID --expected-revision N --request-id UUID --json
+```
+
+Verify the run and inspect `validation.path` in the report. Report the outcome and coverage. Use resume for interrupted work. A missed target, critical issue or incomplete panel requires human review. Close only with an explicit finish decision against the validation review ID and revision. Never reuse the exposed panel.
+
 ## Recover or stop
 
 Read the fresh run revision before each existing-run mutation and use a new request ID for a new action. Substitute the returned run ID and revision and a UUID in the examples.
