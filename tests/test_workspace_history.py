@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from test_research import _run
 
-from design_loop import config
+from design_loop import config, evaluation
 from design_loop import workspace_history as history
 from design_loop.adapters.build import ROOT
 from design_loop.storage import ConflictError
@@ -24,6 +24,18 @@ def reports(tmp_path_factory):
     missed = _run(root / "missed", inputs, 1)
     good = _run(root / "good", inputs, 2)
     return missed, good
+
+
+def test_first_comparison_does_not_count_parent_twice(monkeypatch, reports):
+    missed, good = reports
+    c = SimpleNamespace(iteration={"parent": "one"})
+    monkeypatch.setattr(history, "prior", lambda c: [{"report": missed}])
+    inputs = history.comparisons(c)
+    assert inputs["history"] == [] and inputs["parent"] == inputs["best"] == missed
+    comparison = evaluation.compare_rounds(
+        good, inputs["parent"], config.load_config(), inputs["history"]
+    )
+    assert comparison.comparable and not comparison.review_reasons
 
 
 def test_selection_keeps_an_earlier_winner_even_with_newer_high_score(reports):

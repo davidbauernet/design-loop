@@ -33,7 +33,8 @@ def comparisons(c):
     return {
         "parent": history[-1],
         "best": ranked[0] if ranked else None,
-        "history": history,
+        # compare_rounds appends the parent and current report itself.
+        "history": history[:-1],
     }
 
 

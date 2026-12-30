@@ -80,6 +80,8 @@ def exercise(proof):
         or result["attempts"] != 8
         or not result["qualifies"]
         or not retest["comparable"]
+        or result["comparisons"]["parent"]["review_reasons"]
+        or result["comparisons"]["best"]["overall_delta"] != 17.5
         or retest["disposition"]["thread_id"] != proof["discussion"]["thread"]
         or retest["baseline"]["earned"] != 7
         or retest["observed"]["earned"] != 8
