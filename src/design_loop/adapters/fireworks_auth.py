@@ -16,6 +16,7 @@ from http.client import HTTPException, HTTPSConnection
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 REPOSITORY = "davidbauernet/design-loop"
+REF = "refs/heads/phase4.5-fireworks"
 ENVIRONMENT = "fireworks-inference"
 AUDIENCE = "https://api.fireworks.ai"
 BINDING = "accounts/davidbauernet/workloadIdentityBindings/design-loop-github"
@@ -61,10 +62,11 @@ def _subject_token():
     if (
         os.getenv("GITHUB_ACTIONS") != "true"
         or os.getenv("GITHUB_REPOSITORY") != REPOSITORY
+        or os.getenv("GITHUB_REF") != REF
         or os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch"
     ):
         raise AuthError(
-            "Fireworks requires a manual dispatch in the authorized repository"
+            "Fireworks requires a manual dispatch on the authorized repository branch"
         )
     url = os.getenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
     bearer = os.getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
@@ -83,6 +85,7 @@ def _subject_token():
         "iss": "https://token.actions.githubusercontent.com",
         "aud": AUDIENCE,
         "repository": REPOSITORY,
+        "ref": REF,
         "event_name": "workflow_dispatch",
         "environment": ENVIRONMENT,
     }
@@ -101,7 +104,7 @@ def _subject_token():
     raise AuthError("GitHub OIDC token expired or did not match the required context")
 
 
-def authenticate() -> str:
+def _authenticate():
     """Exchange the OIDC token and verify access without invoking any model."""
     # Same JSON grant as fireworks-ai's workload_identity client. The binding
     # selects service account design-loop. No long-lived API key fallback.
@@ -120,7 +123,16 @@ def authenticate() -> str:
         or not 0 < ttl < math.inf
     ):
         raise AuthError("Invalid Fireworks access token or lifetime")
-    _models("Fireworks access check", MODELS_URL, token)
+    return token, _available(token)
+
+
+def _available(token):
+    return {m["id"] for m in _models("Fireworks access check", MODELS_URL, token)}
+
+
+def authenticate() -> str:
+    """Return a verified ephemeral credential only to the trusted caller."""
+    token, _ = _authenticate()
     return token
 
 
@@ -149,14 +161,18 @@ def _price(row, sku):
     return None
 
 
-def vision_prices(token: str) -> dict:
+def _vision_prices(token, available):
     """List only default serverless vision models. Unknown rates stay unknown."""
     prices = {}
     for row in _models("Fireworks pricing", PRICES_URL, token):
         model = row["id"]
         inputs, outputs = row.get("input_modalities"), row.get("output_modalities")
         if (
-            not re.fullmatch(r"accounts/fireworks/models/[A-Za-z0-9._-]{1,128}", model)
+            model not in available
+            or token in model
+            or not re.fullmatch(
+                r"accounts/fireworks/models/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model
+            )
             or row.get("service_tier")
             or row.get("usage_identifier")
             or not isinstance(inputs, list)
@@ -167,7 +183,9 @@ def vision_prices(token: str) -> dict:
             continue
         if model in prices:
             raise AuthError("Ambiguous default Fireworks model pricing")
+        context = row.get("context_length")
         prices[model] = {
+            "context_length": context if type(context) is int and context > 0 else None,
             "input": _price(row, "LLM input tokens (uncached)"),
             "output": _price(row, "LLM output tokens"),
         }
@@ -176,8 +194,9 @@ def vision_prices(token: str) -> dict:
     return prices
 
 
-def verify_model(token: str, model: str, input_rate: str, output_rate: str) -> None:
-    rates = vision_prices(token).get(model)
+def verify_model(token: str, model: str, input_rate: str, output_rate: str) -> int:
+    """Verify exact prices and return the advertised context length for reservation."""
+    rates = _vision_prices(token, _available(token)).get(model)
     if not rates:
         raise AuthError("Selected model is not listed for serverless vision")
     for kind, rate in (("input", input_rate), ("output", output_rate)):
@@ -189,17 +208,21 @@ def verify_model(token: str, model: str, input_rate: str, output_rate: str) -> N
             or Decimal(rate) != Decimal(rates[kind])
         ):
             raise AuthError("Selected rates do not match Fireworks pricing")
+    if not rates["context_length"]:
+        raise AuthError("Selected model has no verified context length")
+    return rates["context_length"]
 
 
 def main() -> int:
     try:
-        token = authenticate()
+        token, available = _authenticate()
         print(
             "Fireworks exchange and authenticated model listing succeeded.", flush=True
         )
         print(
             json.dumps(
-                {"vision_usd_per_million_tokens": vision_prices(token)}, sort_keys=True
+                {"vision_usd_per_million_tokens": _vision_prices(token, available)},
+                sort_keys=True,
             )
         )
     except AuthError as error:
