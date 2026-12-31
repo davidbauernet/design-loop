@@ -4,7 +4,7 @@ run-name: Sandbox verification · ${{ inputs.operation || 'sandbox' }} · ${{ gi
 
 on:
   push:
-    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review, phase5-archives, phase6a-validation, phase6-modes, phase7-inference]
+    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review, phase5-archives, phase6a-validation, phase6-modes, phase7-inference, phase7c-reuse-proof]
   pull_request:
     paths:
       - .github/workflows/sandbox-verification.yml
@@ -95,11 +95,10 @@ jobs:
           github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
           ((github.event_name == 'workflow_dispatch' && inputs.runner == 'runson' &&
             needs.flex_ref.result == 'success') ||
-           (vars.SANDBOX_RUNNER == 'runson' &&
-            (github.event_name == 'push' ||
-             (github.event_name == 'pull_request' &&
-              github.event.pull_request.head.repo.full_name == github.repository &&
-              github.event.pull_request.author_association == 'OWNER')))) &&
+           github.event_name == 'push' ||
+           (vars.SANDBOX_RUNNER == 'runson' && github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.author_association == 'OWNER')) &&
           fromJSON(format('["runs-on={0}-{1}","cpu=2","ram=8","family=m7i-flex.large","image=ubuntu24-full-x64","spot=false","volume=40gb:gp3:125:3000","ssh=false"]',
                           github.run_id, matrix.suite || 'control')) ||
           'ubuntu-24.04' }}
