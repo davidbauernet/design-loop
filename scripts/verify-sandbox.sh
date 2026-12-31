@@ -87,7 +87,7 @@ status=0
   tests/test_job_cli.py tests/test_workspace.py tests/test_workspace_backup.py \
   tests/test_penny_design.py tests/test_workspace_build.py tests/test_release.py \
   tests/test_research.py tests/test_fireworks_auth.py tests/test_fireworks_ci.py tests/test_verification_reuse.py tests/test_inference.py \
-  tests/test_workspace_{research,session,feedback,report}.py \
+  tests/test_workspace_{research,session,feedback,report,semantic}.py \
   tests/test_workspace_{archive,revision,history,validation}.py tests/test_archive_views.py \
   tests/test_workspace_{automation,directions,readonly,presentation,index,live}.py \
   --junitxml="$out/sandbox.xml" || status=1
@@ -103,8 +103,10 @@ fi
 if .venv/bin/python scripts/phase3.py --sandbox-jobs | tee "$out/phase3.json"; then
   # Before any scripted sessions, seal a single release for independent replay.
   if .venv/bin/python scripts/phase45.py --prepare "$out/phase3.json"; then
-    DESIGN_LOOP_PHASE45_BACKUP=test-results/penny-release \
-      .venv/bin/python -m pytest -q tests/test_workspace_inference.py || status=1
+    # Exercise both winners on separate restores with a simulated provider.
+    DESIGN_LOOP_PHASE45_BACKUP=test-results/penny-release DESIGN_LOOP_TEST_CHILD_WINNER=1 \
+      .venv/bin/python -m pytest -q tests/test_workspace_inference.py \
+      tests/test_workspace_{panel,loop,model_report}.py || status=1
   else
     status=1
   fi

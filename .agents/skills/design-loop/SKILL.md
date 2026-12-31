@@ -1,9 +1,19 @@
 ---
 name: design-loop
-description: Run the local Penny workspace pilot, inspect a design clarification and verify the build and review blinded research evidence.
+description: Run the Penny workspace pilot, resolve a clarification, verify a build and review scripted or supervised model studies.
 ---
 
-Work from the repository root after installing the locked dependencies in the operator guide. Use the controller CLI for durable changes. Read a run's status and inbox before acting.
+Work from the repository root after installing the locked dependencies in the operator guide. Use the controller CLI for durable changes. Read a run's status and inbox before acting. Keep one authoritative project. Use the supervised panel instructions below for a requested model study or an existing `execution: model-panel` run. The ordinary `study` and `validate` examples are for scripted runs only.
+
+## Supervise a model study
+
+Follow [PHASE8.md](../../../PHASE8.md) for terminal setup, exact commands, blinded submission format and offline restore. Start a fresh supervised Penny fixture with `--offline --sandbox-jobs` only after the isolation and editor checks pass. Resolve CLR-001 and build as below. At `TESTING`, stop before `study`. Never mix a panel with the Phase 7 probe or scripted participants.
+
+1. Verify the release and inspect `panel_target`, including both devices' references and QA. Confirm model availability, context length, exact token rates, run cap and panel cap with the operator. Only an explicit human authorization at the current run revision permits a paid `panel`. Keep `DESIGN_LOOP_PANEL_FIREWORKS_KEY` in the trusted local process. Never request its value in chat.
+2. Use `design-loop semantic RUN_ID --json` when offered. Give only this packet to a human reviewer. Import their decisions using `semantic RUN_ID --file REVIEW.json --expected-revision N --request-id UUID --json`. For a second stage fetch a fresh packet and require a different human to resolve each answer independently.
+3. Verify and present coverage, exclusions, contrary evidence, costs and findings. Target the current review ID and revision. Continue only with an approved entry from `research.changes` tied to a measured finding, an answered thread or a participant metric. Build, inspect, separately authorize and grade the child. Report its retest and ranking, including any regression.
+4. Select only an authorized eligible `research.ranking.candidate`. At `VALIDATING` check the winner's actual commit even if older, then obtain separate approval for a reserved `panel`. Repeat blinded scoring. A pass closes automatically. Other outcomes require review and a finish decision targeting the validation packet. Never reuse the holdout.
+5. After interruption follow `next_actions`. Resume reconciles offline and cannot bill. Report outstanding reservations. Never replace a sent attempt or dispatch from an audit copy. Verify and regenerate the private index before handoff. Treat model results as hypotheses for human research.
 
 ## Start an offline workspace run
 
@@ -50,7 +60,7 @@ design-loop verify RUN_ID --json
 
 Report the verified commit, gate outcomes and evidence paths for each attempt. If blocked, inspect the reason and latest QA before resuming. Treat `TESTING` as readiness for a study. Keep synthetic approvals distinct from human decisions and study results.
 
-## Study and review
+## Scripted study and review
 
 From `TESTING`, run the approved offline study. Keep reserved profiles and scoring inputs private. At `AWAITING_REVIEW`, check the reported coverage, scores, excluded attempts and linked evidence.
 
@@ -69,7 +79,7 @@ design-loop report RUN_ID --threads THREAD_ID --json
 
 Consult the operator guide for the submission and disposition formats. Only record a designer response supplied for that brief. Resolving a thread grants no approval to alter the tested build.
 
-## Archive and revise
+## Archive and revise a scripted run
 
 Obtain an explicit decision on the current review packet. Use its review ID and review revision for the target and the run revision for the command. Refresh both after changes. Continue only for the approved labels proposal on the answered discovery thread. Run build and study again on the new child. Present the retest and comparisons before selection.
 
@@ -85,7 +95,7 @@ design-loop start penny --from-iteration ITERATION_ID --branch editorial --offli
 
 Select only the eligible winner authorized for validation. Report the pending holdout separately. An explicit finish decision closes development without validation. Fork on a new branch and preserve the parent's sandbox setting. During interrupted publication, resume from the recorded intent. Never move refs manually or substitute a current app for missing evidence.
 
-## Validate the selected archive
+## Validate the selected scripted archive
 
 At `VALIDATING`, confirm the selected iteration and remaining budget. The following command consumes the reserved synthetic profiles once. Run it only for an authorized validation. Keep development and validation results separate.
 
@@ -127,6 +137,6 @@ Keep the generated walkthrough and index local. Include the verified outcome, re
 
 ## Inspect a supervised Fireworks trial
 
-Read the Phase 7 runbook before any provider work. Use `design-loop doctor --live --json` for a nonbillable preflight. Fireworks identity is restricted to an approved manual GitHub Actions deployment. Keep ordinary workspace studies and validation scripted. Never change a deployment policy or request a paid session as part of verification.
+Read [PHASE7.md](../../../PHASE7.md) for the separate single-participant probe. Use `design-loop doctor --live --json` for a nonbillable preflight. Its OIDC identity is restricted to an approved manual GitHub Actions deployment. Never change a deployment policy or request a paid session as part of verification.
 
 For a restored trial, inspect `status`, `verify`, `report --open-index-path` and `index` with the run ID. Report the provider, pinned model, outcome, cap, settled charges and any uncertain reservations. One blinded participant provides protocol evidence only. Resume can seal an interrupted attempt. It cannot start a new paid session.

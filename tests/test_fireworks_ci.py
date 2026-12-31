@@ -549,6 +549,10 @@ def suite_run(tmp_path):
         tool = fake / name
         tool.write_text(
             '#!/bin/bash\necho "$*" >> calls\n'
+            'if [[ "$*" == *test_workspace_panel.py* ]]; then\n'
+            "  [[ $DESIGN_LOOP_PHASE45_BACKUP == test-results/penny-release ]] || exit 1\n"
+            "  [[ $DESIGN_LOOP_TEST_CHILD_WINNER == 1 ]] || exit 1\n"
+            "fi\n"
             'if [[ -n $FAIL && "$*" == *"$FAIL"* ]]; then exit 5; fi\n'
         )
         tool.chmod(0o700)
@@ -565,6 +569,21 @@ def suite_run(tmp_path):
         return status, log.read_text().splitlines()
 
     return run
+
+
+def test_offline_model_checks_require_a_pre_study_checkpoint(suite_run):
+    fast = (ROOT / "scripts/verify-development.sh").read_text()
+    assert "tests/test_workspace_semantic.py" in fast
+    status, calls = suite_run("core")
+    assert status == 0
+    assert any("test_workspace_semantic.py" in call for call in calls)
+    (panel,) = [call for call in calls if "test_workspace_panel.py" in call]
+    for name in ("inference", "loop", "model_report"):
+        assert f"tests/test_workspace_{name}.py" in panel.split()
+    assert suite_run("core", fail="test_workspace_loop.py")[0] != 0
+    status, calls = suite_run("core", fail="phase45.py --prepare")
+    assert status != 0 and panel not in calls
+    assert panel not in suite_run("integration")[1]
 
 
 @pytest.mark.parametrize("mode", MODES)

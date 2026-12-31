@@ -1,8 +1,8 @@
 # Design loop
 
-For one supervised model participant, see [Phase 7](#phase-7-supervised-inference). Run the [Phase 6 exercises](#phase-6-modes-and-review) to take the Truecanvas handoff through supervised review, revision, retesting, selection and independent validation, or [operate the controller step by step](#phase-2-workspace-controller). See the [master plan](MASTER_PLAN.md) for the milestones. The [Phase 1 proofs](#phase-1-proofs) verify the editor and OS sandbox independently. The [earlier Penny pilot](#try-the-pilot) still uses the file workflow.
+Use the [Phase 8 operator guide](PHASE8.md) for a supervised Penny study with model participants, blinded human scoring, revision, retest and independent validation. To rehearse the workflow without credentials, run the [Phase 6 exercises](#phase-6-modes-and-review) or [operate the scripted controller step by step](#phase-2-workspace-controller). [Phase 7](PHASE7.md) covers a separate one-participant probe. See the [master plan](MASTER_PLAN.md) for the milestones.
 
-**Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. The offline pilot exercises real browser interactions with scripted synthetic responses and mock accounts. The results test the workflow and scoring arithmetic. They cannot predict human behavior. The supervised host and SDK paths are implemented for Penny and still require live verification. See [the audit follow-up](VERIFICATION.md).
+**Scope.** The three Penny editions cover the original design, clearer labels and added overview guidance. They use a trusted React fixture and mock accounts. Model observations can suggest hypotheses for human research. Scripted tests check the workflow and scoring arithmetic. Neither predicts customer behavior. The [earlier Penny pilot](#try-the-pilot) and [historical audit](VERIFICATION.md) cover the legacy file workflow.
 
 ## Install
 
@@ -21,11 +21,17 @@ design-loop doctor --offline
 
 The editable install reads prompts, templates, fixtures and worker code from the checkout. The worker uses the full Playwright Chromium build for headless QA to preserve fractional text widths. Install it with the command above. On Linux with system Chromium and ffmpeg it can use those binaries if the browser download is unavailable. To choose an executable explicitly, set `DESIGN_LOOP_CHROMIUM_PATH`. Check the reported browser version and pin status. A different font renderer or browser can fail visual QA. Inspect evidence before changing any reference.
 
+## Phase 8 supervised model panels
+
+Follow [PHASE8.md](PHASE8.md) from a fresh sandboxed supervised project. After a verified build, inspect the target references and QA before choosing `panel`. Each paid dispatch needs a local Fireworks key, confirmed model and token rates, separate panel and run caps and an explicit human authorization at the current revision. The controller stops for blinded `semantic` review when judgments are needed. A revision requires another build and a separate authorization. Selection can send an earlier winner to the reserved holdout.
+
+Use one authoritative project throughout. `resume` cannot spend money. The local panel path is disabled in GitHub Actions. The regression suite uses a simulated provider and supplies no live panel results.
+
 ## Phase 7 supervised inference
 
 The [Fireworks runbook](PHASE7.md) covers identity checks, model selection, cost approval and offline replay. Start with `design-loop doctor --live --json`. This verifies the Truecanvas editor, checks isolation and reports the current Fireworks configuration. Catalog verification requires an authorized GitHub Actions context. It never sends a model prompt. Local checks can therefore show a working editor alongside blocked identity or isolation. The separate Actions jobs check those capabilities on their own runners.
 
-Normal starts, studies and validation remain scripted for the Truecanvas fixture. Pushes and pull requests have no Fireworks identity permission. A separately approved manual workflow can use a **single** blinded development participant on an isolated copy of the verified release. Its checkpoint cannot start a panel, select a winner or use holdout profiles. Review the results with `status`, `report`, `verify` and `index`. Keep the project private.
+The `study` and `validate` commands remain scripted for the Truecanvas fixture. Pushes and pull requests have no Fireworks identity permission. A separately approved manual workflow can use a **single** blinded development participant on an isolated copy of the verified release. A run with this dispatch cannot start a panel, select a winner or use holdout profiles. Review the results with `status`, `report`, `verify` and `index`. Keep the project private.
 
 ## Phase 6 modes and review
 
@@ -255,7 +261,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 | Operation | What runs | Can certify a release? |
 | --- | --- | --- |
 | `smoke` | Provision one runner and inspect OS, architecture, AppArmor and cgroup prerequisites without checking out code. | No |
-| `development` | Contract, prompt, evidence, authentication and workflow tests plus the canvas guard. No Chromium or Linux sandbox required. | No |
+| `development` | Contract, prompt, evidence, blinded scoring, authentication and workflow tests plus the canvas guard. No Chromium or Linux sandbox required. | No |
 | `integration` | Real isolation and editor probes, the workspace test suite, canvas browser checks and keyboard regression. Stops before the scripted projects. | No |
 | `sandbox` (default) | Integration checks, release and study exercises, offline inference, archives, holdout validation and all four operating modes. | Yes |
 
@@ -268,7 +274,7 @@ bash scripts/verify-development.sh
 
 ### Selecting a sandbox runner
 
-RunsOn Flex is the default for the owner's configured pushes and owner-authored, same-repository pull requests triggered by the owner. Forks and other contributors use GitHub-hosted Ubuntu 24.04. Fireworks authentication, paid verification, participant sessions and offline replay always stay on GitHub-hosted runners.
+RunsOn Flex is the default for the owner's configured pushes and owner-authored, same-repository pull requests triggered by the owner. Forks and other contributors use GitHub-hosted Ubuntu 24.04. Phase 7 Fireworks authentication, paid verification, the single-participant session and offline replay always stay on GitHub-hosted runners.
 
 For manual smoke, development, integration or full sandbox checks, the owner can leave `runner=runson` selected on `main` or `phase-7c-runson-flex`. A GitHub-hosted job checks the exact branch name, including case, before provisioning Flex. For other branches or a one-off fallback, select **github** under **Actions → Sandbox verification → Run workflow**. The equivalent fresh hosted check on `main` is
 
@@ -296,7 +302,7 @@ To force a fresh full verification, choose **Actions → Sandbox verification �
 
 ### Full certification
 
-Full verification schedules five independent jobs. The `core` job runs integration and the ordered Phase 3 through 6A exercises. The four Phase 6 modes each start a separate project on their own runner. GitHub can run them concurrently when capacity allows. The `verify` job requires the entire matrix to succeed. Other jobs continue collecting diagnostics if one fails. Parallel runs can consume more total runner minutes because each job installs its own dependencies.
+Full verification schedules five independent jobs. The `core` job runs integration and the ordered Phase 3 through 6A exercises. It also tests single-participant inference and both model panel selection outcomes on separate restores of a verified Phase 3 checkpoint with simulated providers. The four Phase 6 modes each start a separate project on their own runner. GitHub can run them concurrently when capacity allows. The `verify` job requires the entire matrix to succeed. Other jobs continue collecting diagnostics if one fails. Parallel runs can consume more total runner minutes because each job installs its own dependencies.
 
 Each sandbox runner installs a root-owned copy of Bubblewrap at `/usr/lib/design-loop-ci/bwrap` and loads an AppArmor profile that permits namespace creation for that copy. The host-wide restriction stays in place. A temporary systemd service delegates CPU, memory and process controllers to the unprivileged checkout owner with privilege escalation disabled. The [verification script](scripts/verify-sandbox.sh) checks the launcher path, owner and permissions, then probes isolation before running a project. In a provisioned service, invoking the script without arguments preserves the full serial run.
 
