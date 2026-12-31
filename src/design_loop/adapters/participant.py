@@ -37,7 +37,7 @@ class DispatchStopped(RuntimeError):
 
 
 class _NotSent(DispatchStopped):
-    """Dispatch was fenced before entering the provider coroutine."""
+    """The request was stopped before transport dispatch."""
 
 
 class CaptureError(RuntimeError):
@@ -208,8 +208,14 @@ class Calls:
             raise LeaseError("participant charge requires the active job fence")
         return job
 
-    def check(self):
+    def _check_inflight(self):
         job = self._check_owner()
+        if time.monotonic() >= self.deadline:
+            raise TimeoutError("participant session deadline elapsed")
+        return job
+
+    def check(self):
+        job = self._check_inflight()
         run = self.ledger.get_run(self.run)
         if run["status"] != "RUNNING" or run["phase"] != self.phase:
             raise DispatchStopped("participant dispatch stopped by run state")
@@ -218,23 +224,32 @@ class Calls:
             (self.run,),
         ).fetchone():
             raise DispatchStopped("participant dispatch stopped by an operator request")
-        if time.monotonic() >= self.deadline:
-            raise TimeoutError("participant session deadline elapsed")
         return job
 
     async def _invoke(self, view, output_type):
-        async def send():
-            # Recheck after the reservation commits and the event loop schedules
-            # this task. Only this boundary can prove no request left the process.
+        def before_send():
             try:
                 self.check()
             except (DispatchStopped, LeaseError, TimeoutError) as exc:
                 raise _NotSent("participant dispatch stopped before sending") from exc
+
+        awaiting_transport = isinstance(self.provider, inference.Fireworks)
+
+        def dispatch_http():
+            nonlocal awaiting_transport
+            before_send()
+            awaiting_transport = False
+
+        async def send():
+            # Check after reservation and again at the real HTTP boundary.
+            before_send()
+            kwargs = {"before_send": dispatch_http} if awaiting_transport else {}
             return await self.provider.invoke(
                 view,
                 output_type,
                 self.limits.max_output_tokens_per_call,
                 model=self.model,
+                **kwargs,
             )
 
         task = asyncio.create_task(send())
@@ -242,7 +257,14 @@ class Calls:
             while not task.done():
                 await asyncio.wait((task,), timeout=0.25)
                 if not task.done():
-                    self.check()
+                    # Drain an issued panel request through response cleanup.
+                    # Stops prohibit further work but cannot discard usage.
+                    if awaiting_transport:
+                        before_send()
+                    elif self.panel_ref:
+                        self._check_inflight()
+                    else:
+                        self.check()
             return task.result()
         finally:
             if not task.done():

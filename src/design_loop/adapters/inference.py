@@ -267,7 +267,13 @@ class Fireworks:
         self._instructions = agents.instructions("participant", version=3)
         self.prompt_digest = agents.digest(self._instructions)
 
-    async def invoke(self, view, output_type, max_tokens, *, model):
+    async def invoke(self, view, output_type, max_tokens, *, model, before_send=None):
+        async def check_dispatch(_request):
+            # httpx invokes request hooks after serialization and immediately
+            # before entering the transport. Never share headers with the guard.
+            if before_send is not None:
+                before_send()
+
         payload = _payload(
             view, output_type, max_tokens, model, instructions=self._instructions
         )
@@ -279,7 +285,10 @@ class Fireworks:
         try:
             async with (
                 httpx2.AsyncClient(
-                    timeout=60, follow_redirects=False, trust_env=False
+                    timeout=60,
+                    follow_redirects=False,
+                    trust_env=False,
+                    event_hooks={"request": [check_dispatch]},
                 ) as client,
                 client.stream("POST", _CHAT, headers=headers, json=payload) as response,
             ):

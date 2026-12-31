@@ -399,3 +399,123 @@ def test_resume_after_pause_before_provider_send(context, monkeypatch):
         c.db.execute("SELECT COUNT(DISTINCT assignment) FROM sessions").fetchone()[0]
         == 1
     )
+
+
+@pytest.mark.parametrize(
+    ("boundary", "command"),
+    [
+        ("prepared", "pause"),
+        ("prepared", "cancel"),
+        ("lease", "cancel"),
+        ("delayed-lease", "cancel"),
+        ("cleanup", "pause"),
+        ("cleanup", "cancel"),
+    ],
+)
+def test_fireworks_panel_http_stop(context, monkeypatch, boundary, command):
+    """Race the actual HTTP adapter with an operator signal, without network access."""
+    import asyncio
+    from functools import partial
+
+    import httpx2
+
+    c = context
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("DESIGN_LOOP_PANEL_FIREWORKS_KEY", "test-bearer-canary")
+    monkeypatch.setattr(workspace_panel.fireworks_auth, "verify_model", lambda *_: 1000)
+    posts = []
+
+    def signal():
+        with Ledger(c.root) as ledger:
+            _stop(ledger, c.rid, command)
+
+    payload = inference._payload
+    check_lease = Ledger._check_lease
+
+    def expired(worker, project, token):
+        if worker is not c.ledger:
+            # Fail the worker lease check and end the panel after this attempt.
+            signal()
+            token = new_id()
+        return check_lease(worker, project, token)
+
+    def prepare(*args, **kwargs):
+        body = payload(*args, **kwargs)
+        if boundary == "prepared":
+            signal()
+        elif boundary in ("lease", "delayed-lease"):
+            monkeypatch.setattr(Ledger, "_check_lease", expired)
+        return body
+
+    class Client(httpx2.AsyncClient):
+        async def __aenter__(self):
+            # The ownership poll can run before the HTTP request hook.
+            if boundary == "delayed-lease":
+                await asyncio.sleep(0.5)
+            return await super().__aenter__()
+
+    class Stream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            impression = {
+                "offering": "Banking",
+                "audience": "Households",
+                "first_action": "Look around",
+                "noticed": [],
+            }
+            yield json.dumps(
+                {
+                    "id": "chatcmpl-1",
+                    "model": MODEL,
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": json.dumps(impression),
+                            },
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 100,
+                        "completion_tokens": 20,
+                        "total_tokens": 120,
+                    },
+                }
+            ).encode()
+
+        async def aclose(self):
+            signal()
+            # Exercise the controller poll while the complete body awaits cleanup.
+            await asyncio.sleep(0.5)
+
+    def handle(req):
+        posts.append(req.method)
+        assert boundary == "cleanup" and posts == ["POST"]
+        return httpx2.Response(200, stream=Stream())
+
+    monkeypatch.setattr(inference, "_payload", prepare)
+    monkeypatch.setattr(
+        httpx2,
+        "AsyncClient",
+        partial(Client, transport=httpx2.MockTransport(handle)),
+    )
+    runtime = c.authorize_panel(request(c))
+    assert workspace_study.collect(c, runtime)
+    assert c.run["status"] == ("PAUSED" if command == "pause" else "CANCELLED")
+    assert not c.db.execute("SELECT 1 FROM sessions WHERE counted=1").fetchone()
+    result = workspace_panel.audit(c)
+    assert result["unknown"] == result["reserved_microdollars"] == 0
+    assert result["calls"] == len(posts)
+    if boundary == "cleanup":
+        assert posts == ["POST"]
+        assert result["spent_microdollars"] == 140 and result["settled"] == 1
+    else:
+        assert not posts
+        assert result["spent_microdollars"] == 0
+        assert result["released"] == result["unsent"] == 1
+        assert (
+            c.db.execute(
+                "SELECT count(*) FROM documents WHERE kind='model_unsent'"
+            ).fetchone()[0]
+            == 1
+        )
