@@ -254,6 +254,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 | Operation | What runs | Can certify a release? |
 | --- | --- | --- |
+| `smoke` | Provision one runner and inspect OS, architecture, AppArmor and cgroup prerequisites without checking out code. | No |
 | `development` | Contract, prompt, evidence, authentication and workflow tests plus the canvas guard. No Chromium or Linux sandbox required. | No |
 | `integration` | Real isolation and editor probes, the workspace test suite, canvas browser checks and keyboard regression. Stops before the scripted projects. | No |
 | `sandbox` (default) | Integration checks, release and study exercises, offline inference, archives, holdout validation and all four operating modes. | Yes |
@@ -265,11 +266,23 @@ For a single change, run the relevant test directly. For broader feedback with t
 bash scripts/verify-development.sh
 ```
 
+### Selecting a sandbox runner
+
+GitHub-hosted Ubuntu 24.04 is the default. The repository owner can select `runner=runson` on `main` or `phase-7c-runson-flex` for smoke, development, integration or full sandbox checks. Select `runner=github` for a fresh hosted fallback. Fireworks authentication, paid verification and offline replay always stay on GitHub-hosted runners.
+
+Each Flex job requests a new Ubuntu 24.04 x64 VM in Ohio with 2 vCPUs, 8 GiB RAM and a 40 GiB gp3 root disk. The account's Free plan permits on-demand `m7i-flex.large`. Recheck eligibility before changing families or enabling Spot. Keep SSH and warm pools disabled and the 60-minute instance limit in place.
+
+Leave the repository variable `SANDBOX_RUNNER` unset during evaluation. Setting it to `runson` opts the owner's configured pushes and owner-authored same-repository PRs into Flex. Remove it to revert. Forks use GitHub-hosted runners in this workflow.
+
+**Public repository control.** A contributor can edit workflow labels or add another workflow. Require approval for **all external contributors** in GitHub Actions settings before allowing untrusted PR workflows to run. Review the exact proposed commit, including workflow changes and code run by privileged steps, before approving. Protect the default branch and restrict write access to trusted maintainers. The workflow selector alone cannot enforce those rules. Keep the RunsOn App restricted to this repository.
+
+For costs, compare each job's RunsOn estimate with AWS billing. Include public IPv4 and the persistent worker separately. The daily $2 budget is an alert, not a cap. In the AWS Organizations management account, verify that the user-defined cost allocation tag `stack` is active and that reports include `stack=design-loop-runs-on`.
+
 ### Reusing full verification
 
 For automatic pushes and same-repository pull requests, the workflow checks the last 20 runs from the past 24 hours. A successful full sandbox run can cover an identical Git tree, even if a merge changed the commit ID. Pull requests use the proposed merge contents. All tracked files count, including the workflow, scripts, locks and documentation.
 
-The lookup requires the original five successful suites, the final gate and unexpired diagnostics matching the Ubuntu image version, architecture and kernel. A hit skips all five suites and links the original run in the workflow summary. Reuse never resets the 24-hour limit. A newer matching full failure, cancellation, missing evidence or lookup error requires fresh checks. Forks and reruns always take the fresh path.
+The lookup requires the original five successful suites, the final gate and unexpired diagnostics matching the provider, Ubuntu image version, architecture and kernel. Flex also checks the AMI, local EC2 identity, actor, runner group, per-job labels and distinct instances. Missing identity forces fresh checks. A hit skips all five suites and links the original run in the workflow summary. Reuse never resets the 24-hour limit. A newer matching full failure, cancellation, missing evidence or lookup error requires fresh checks. Forks and reruns always take the fresh path.
 
 To force a fresh full verification, choose **Actions → Sandbox verification → Run workflow** and leave `operation` set to `sandbox`. Manual checks and approved Fireworks sessions always run independently. Reuse grants no credentials and cannot produce a participant checkpoint.
 

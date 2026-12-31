@@ -11,6 +11,10 @@ if [[ $EUID == 0 ]]; then
   echo "The sandbox verification process must be unprivileged." >&2
   exit 1
 fi
+if ! grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status; then
+  echo "The verification service must disable privilege escalation." >&2
+  exit 1
+fi
 
 relative=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
 if [[ -z $relative || $relative == / || $relative != /*.service ]]; then
@@ -36,6 +40,19 @@ echo '+cpu +memory +pids' > "$base/cgroup.subtree_control"
 cat "$base/cgroup.subtree_control"
 export DESIGN_LOOP_BUILD_CGROUP="$base"
 export DESIGN_LOOP_AUTHORING_E2E=1
+
+# The service has a clean environment. Confirm it sees the same Playwright
+# cache as the installer and cannot silently certify a system browser.
+export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { launchBrowser } from "./browser/runtime.mjs";
+const { browser, environment } = await launchBrowser();
+await browser.close();
+assert.equal(environment.pinned, true, "Expected the locked Playwright Chromium");
+assert.equal(environment.video_encoder, "playwright");
+console.log("Playwright Chromium:", environment.chromium);
+JS
 
 out=test-results/phase1
 mkdir -p "$out"

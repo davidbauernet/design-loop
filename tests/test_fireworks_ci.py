@@ -141,8 +141,9 @@ def test_phase7_push_runs_offline_checks_only():
         "participant",
         "replay",
         "reuse",
+        "smoke",
     }
-    for job in ("checks", "verify", "replay", "reuse"):
+    for job in ("checks", "verify", "replay", "reuse", "smoke"):
         assert "environment" not in jobs[job]
         assert "id-token" not in jobs[job].get("permissions", {})
     for name in ("authenticate", "participant"):
@@ -155,6 +156,43 @@ def test_phase7_push_runs_offline_checks_only():
     assert script.index("phase45.py --prepare") < script.index("phase4.py --phase3")
     for name in ("phase5.py", "phase6a.py", "phase6.py", "test_workspace_inference.py"):
         assert name in script
+
+
+def test_flex_is_opt_in_and_outside_the_fireworks_trust_boundary():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
+    )
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    assert inputs["runner"]["options"] == ["github", "runson"]
+    assert inputs["runner"]["default"] == "github"
+    jobs = workflow["jobs"]
+    smoke = jobs["smoke"]
+    assert smoke["permissions"] == {}
+    assert (
+        smoke["if"]
+        == "github.event_name == 'workflow_dispatch' && inputs.operation == 'smoke'"
+    )
+    assert all("uses" not in step for step in smoke["steps"])
+    for name in ("participant", "authenticate", "replay"):
+        assert jobs[name]["runs-on"] == "ubuntu-24.04"
+    selector = smoke["runs-on"]
+    for name in ("checks", "verify", "reuse"):
+        assert jobs[name]["runs-on"] == selector
+    assert "github.repository == 'davidbauernet/design-loop'" in selector
+    assert (
+        "github.event_name == 'workflow_dispatch' && inputs.runner == 'runson'"
+        in selector
+    )
+    assert '["smoke","development","integration","sandbox"]' in selector
+    assert "fireworks" not in selector
+    assert "vars.SANDBOX_RUNNER == 'runson'" in selector
+    assert "github.actor == github.repository_owner" in selector
+    assert "github.triggering_actor == github.repository_owner" in selector
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository" in selector
+    )
+    assert "github.event.pull_request.author_association == 'OWNER'" in selector
+    assert selector.endswith("'ubuntu-24.04' }}")
 
 
 def test_sandbox_launcher_does_not_depend_on_runner_sysctl():
@@ -190,6 +228,7 @@ sudo() {
     assert "stat -c '%u:%g:%a'" in script
     assert '--setenv="PATH=$PATH"' in service
     assert "--property=NoNewPrivileges=yes" in service
+    assert '--property=IPAddressDeny="169.254.169.254/32 fd00:ec2::254/128"' in service
 
 
 def test_replay_is_manual_read_only_and_separate_from_inference(tmp_path):

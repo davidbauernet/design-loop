@@ -27,6 +27,35 @@ createRoot(document.getElementById("tc-root")!).render(
 """
 
 
+@pytest.mark.parametrize(
+    "pinned,encoder,success",
+    [(True, "playwright", True), (False, "playwright", False), (True, "system", False)],
+)
+def test_service_requires_playwright_browser_and_encoder(
+    tmp_path, pinned, encoder, success
+):
+    if not shutil.which("node"):
+        pytest.skip("browser preflight requires Node")
+    script = (ROOT / "scripts/verify-sandbox.sh").read_text()
+    start = script.index("export PLAYWRIGHT_BROWSERS_PATH=")
+    probe = script[start : script.index("out=test-results/phase1")]
+    (tmp_path / "browser").mkdir()
+    receipt = json.dumps({"pinned": pinned, "video_encoder": encoder})
+    (tmp_path / "browser/runtime.mjs").write_text(
+        "export async function launchBrowser() {"
+        "  return { browser: { close() {} }, environment: " + receipt + " };"
+        "}"
+    )
+    result = subprocess.run(
+        ["bash", "-ec", probe],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        timeout=10,
+    )
+    assert (result.returncode == 0) == success, result.stderr
+
+
 @pytest.mark.skipif(
     os.environ.get("DESIGN_LOOP_CANVAS_E2E") != "1",
     reason="enable the browser smoke with DESIGN_LOOP_CANVAS_E2E=1",
