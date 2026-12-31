@@ -148,7 +148,9 @@ def test_phase7_push_runs_offline_checks_only():
         assert name in script
 
 
-def test_replay_is_manual_read_only_and_separate_from_inference():
+def test_replay_is_manual_read_only_and_separate_from_inference(tmp_path):
+    from zipfile import ZipFile
+
     jobs = yaml.safe_load(
         (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
     )["jobs"]
@@ -162,6 +164,15 @@ def test_replay_is_manual_read_only_and_separate_from_inference():
     assert "sha256sum --check" in fetch["run"]
     assert "env" not in verify
     assert "phase45.py --replay" in verify["run"]
+    with ZipFile(tmp_path / "evidence.zip", "w") as archive:
+        archive.writestr("runs/r/i/candidates/1/qa/mobile/trace.zip", b"qa")
+        archive.writestr("runs/r/i/research/sessions/a/attempt-1/trace.zip", b"session")
+    extract = verify["run"].split("<<'PY'\n")[1].split("\nPY\n")[0]
+    output = subprocess.check_output(
+        [sys.executable, "-I", "-c", extract], cwd=tmp_path
+    )
+    assert b"'QA traces': 2" in output
+    assert b"'Participant evidence': 7" in output
     for name, job in jobs.items():
         if name != "replay":
             assert "inputs.operation == 'replay'" not in job["if"]

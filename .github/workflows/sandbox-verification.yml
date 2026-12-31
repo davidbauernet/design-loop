@@ -109,7 +109,7 @@ jobs:
               for item in archive.infolist():
                   if "/candidates/" in item.filename:
                       group = "QA traces" if item.filename.endswith("/trace.zip") else "Other candidate files"
-                  elif "/reports/" in item.filename:
+                  elif "/sessions/" in item.filename:
                       group = "Participant evidence"
                   else:
                       group = "Project and ledger"
