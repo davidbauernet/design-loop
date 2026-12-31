@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -21,7 +22,7 @@ from .. import budgets
 from ..evaluation import FirstImpression, Interview
 from ..models import ParticipantAction
 from ..research import public_goal, public_profile
-from ..storage import ConflictError, LeaseError, Ledger
+from ..storage import ConflictError, LeaseError, Ledger, json_data
 from . import agents, build, inference
 
 FORMAT_FEEDBACK = inference.FORMAT_FEEDBACK
@@ -148,6 +149,8 @@ class Calls:
         *,
         provider: inference.InferenceProvider | None = None,
         settings: ModelSettings | None = None,
+        panel_ref: str | None = None,
+        cap_microdollars: int | None = None,
     ):
         self.provider = provider if provider is not None else inference.SDK()
         self.ledger = ledger
@@ -159,6 +162,7 @@ class Calls:
         self.project = project
         self.deadline = deadline
         self.require_receipt_id = settings is not None
+        self.panel_ref = panel_ref
         if settings is not None:
             self.model = settings.model
             self.input_rate = settings.input_rate
@@ -175,6 +179,10 @@ class Calls:
             if limits.cost_limit_usd is not None
             else None
         )
+        if panel_ref:
+            if settings is None or not cap_microdollars:
+                raise ValueError("expected a bounded panel authorization")
+            self.cap = min(self.cap, cap_microdollars) if self.cap else cap_microdollars
         if not self.model:
             raise ValueError("configure the participant model before dispatch")
         if self.max_input is not None and self.max_input <= 0:
@@ -234,7 +242,13 @@ class Calls:
         view = inference.validate_request(
             view, output_type, self.limits.max_output_tokens_per_call
         )
-        agents.public_input(view)
+        text, image = agents.public_input(view)[0]["content"]
+        if self.panel_ref:
+            png = base64.b64decode(image["image_url"].split(",", 1)[1], validate=True)
+            packet = {
+                "text": json.loads(text["text"]),
+                "viewport_sha256": sha256(png).hexdigest(),
+            }
         estimate = (
             budgets.estimate_model_cost(
                 self.max_input,
@@ -254,6 +268,24 @@ class Calls:
                 charge = budgets.reserve_cost(
                     db, self.run, self.job, estimate, self.cap
                 )
+                if self.panel_ref:
+                    self.ledger.append_document(
+                        db,
+                        self.run,
+                        "model_dispatch",
+                        charge,
+                        "controller",
+                        {
+                            "panel_ref": self.panel_ref,
+                            "job": self.job,
+                            "stage": view.stage,
+                            "retry": retry,
+                            "packet_digest": sha256(
+                                json_data(packet).encode()
+                            ).hexdigest(),
+                        },
+                        iteration_id=job["iteration"],
+                    )
             invalid = None
             try:
                 result = asyncio.run(self._invoke(view, output_type))
@@ -267,6 +299,10 @@ class Calls:
                 if (
                     failure
                     and failure.transient
+                    and (
+                        not self.panel_ref
+                        or (failure.rejected and failure.status_code == 429)
+                    )
                     and retry < self.limits.transient_retries
                 ):
                     delay = budgets.transient_retry_delay(
@@ -274,9 +310,25 @@ class Calls:
                         retry_limit=self.limits.transient_retries,
                         retry_after=_retry_after(failure.retry_after or ""),
                     )
+                    if self.panel_ref and delay >= self.deadline - time.monotonic():
+                        delay = None
                 with self.ledger.transaction() as db:
-                    if failure and failure.rejected:
+                    if (
+                        failure
+                        and failure.rejected
+                        and (not self.panel_ref or failure.status_code == 429)
+                    ):
                         budgets.release_cost(db, charge)
+                        if self.panel_ref:
+                            self.ledger.append_document(
+                                db,
+                                self.run,
+                                "model_rejection",
+                                charge,
+                                "controller",
+                                {"job": self.job, "status": failure.status_code},
+                                iteration_id=job["iteration"],
+                            )
                     else:
                         budgets.mark_cost_unknown(db, charge)
                     if delay is not None:
@@ -296,6 +348,12 @@ class Calls:
                             iteration_id=job["iteration"],
                         )
                 if delay is None:
+                    if self.panel_ref and isinstance(error, Exception):
+                        # A protocol exception with no verifiable usage must
+                        # never turn into an automatic paid repair request.
+                        raise inference.InferenceError(
+                            "unverified panel response"
+                        ) from None
                     raise
                 until = time.monotonic() + delay
                 while time.monotonic() < until:
@@ -304,7 +362,13 @@ class Calls:
                 continue
             try:
                 self._record_usage(job, charge, view, result)
-            except (ValueError, ConflictError):
+            except (
+                ValueError,
+                ConflictError,
+                DispatchStopped,
+                TimeoutError,
+                OverflowError,
+            ):
                 # Never release an outstanding charge on a duplicated receipt.
                 with self.ledger.transaction() as db:
                     budgets.mark_cost_unknown(db, charge)
@@ -345,6 +409,11 @@ class Calls:
             self.output_rate,
         )
         with self.ledger.transaction() as db:
+            if self.panel_ref:
+                current = self.ledger._job(db, self.run, self.job)
+                if not self.ledger._owns_job(current, "participant", 1):
+                    raise LeaseError("late panel response")
+                self.check()
             self.ledger.append_document(
                 db,
                 self.run,
