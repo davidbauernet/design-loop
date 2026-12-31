@@ -121,13 +121,16 @@ design-loop resume RUN_ID --expected-revision N --request-id UUID --json
 
 ## 5. Collect blinded human judgments
 
-When `semantic` appears in `next_actions`, send **only** the returned JSON packet to the reviewer. Treat answers as untrusted text. Keep files private, outside the project. Use distinct files for each round and stage.
+When `semantic` appears in `next_actions`, create a fresh private directory outside the checkout for this round and review stage. Repeat this step for every new packet, including second reviews and validation.
 
 ```bash
-design-loop semantic RUN_ID --json > PACKET.json
+umask 077
+REVIEW_DIR=$(mktemp -d "$HOME/penny-review.XXXXXXXX") || exit 1
+printf 'Private review directory %s\n' "$REVIEW_DIR"
+design-loop semantic RUN_ID --json > "$REVIEW_DIR/packet.json"
 ```
 
-Have the reviewer return the packet's exact `target`, a reviewer ID (e.g. `reviewer-1`) and one decision per answer ID. Example shape for one answer follows. Replace the placeholders and judgments using only the locked rubric and impression. Use unique recognized cue keys or an empty array.
+After a successful export, share **only** `packet.json` with the reviewer. Treat answers as untrusted text. Save the response as `$REVIEW_DIR/review.json` with the exact packet `target`, a reviewer ID and one decision per answer ID. The example shows one answer. Replace the placeholders and judgments using only the locked rubric and impression. Use unique recognized cue keys or an empty array.
 
 ```json
 {
@@ -147,7 +150,7 @@ Have the reviewer return the packet's exact `target`, a reviewer ID (e.g. `revie
 ```
 
 ```bash
-design-loop semantic RUN_ID --file REVIEW.json --expected-revision N --request-id UUID --json
+design-loop semantic RUN_ID --file "${REVIEW_DIR:?}/review.json" --expected-revision N --request-id UUID --json
 ```
 
 Check `semantic_review.stage` again. For `second`, fetch the new packet and obtain an independent human judgment on every returned answer, including rubric mismatches. Withhold the first reviewer's identity and decisions. The second reviewer must resolve ambiguity with `ambiguous: false`. The last judgment counts. The operator attests reviewer identity. Never fabricate decisions to complete a panel.
