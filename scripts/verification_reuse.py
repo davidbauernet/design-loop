@@ -168,16 +168,6 @@ def lookup(tree, key, repository, current, now, provider, get=api):
             or not cutoff <= datetime.fromisoformat(run["created_at"]) <= now
         ):
             continue
-        if provider == "self-hosted" and (
-            repository != "davidbauernet/design-loop"
-            or run["actor"]["login"] != "davidbauernet"
-            or run["triggering_actor"]["login"] != "davidbauernet"
-            or (
-                run["event"] == "workflow_dispatch"
-                and run["head_branch"] not in ("main", "phase-7c-runson-flex")
-            )
-        ):
-            continue
         # A PR run's head_sha is the branch tip. The workflow title records
         # github.sha, the actual merge commit checked out by Actions.
         match = re.fullmatch(
@@ -202,6 +192,18 @@ def lookup(tree, key, repository, current, now, provider, get=api):
             or run["run_attempt"] != 1
         ):
             return None
+        # Flex trust decides who can supply a success. It must never hide
+        # a newer same-tree failure, cancellation or incomplete run.
+        if provider == "self-hosted" and (
+            repository != "davidbauernet/design-loop"
+            or run["actor"]["login"] != "davidbauernet"
+            or run["triggering_actor"]["login"] != "davidbauernet"
+            or (
+                run["event"] == "workflow_dispatch"
+                and run["head_branch"] not in ("main", "phase-7c-runson-flex")
+            )
+        ):
+            continue
         records = get(f"actions/runs/{run_id}/jobs")["jobs"]
         jobs = {job["name"]: job for job in records}
         if len(jobs) != len(records):

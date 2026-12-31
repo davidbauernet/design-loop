@@ -324,6 +324,28 @@ def test_runson_requires_trusted_caller(runson_history, change):
     assert find(history, key=key, provider="self-hosted") is None
 
 
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"actor": {"login": "other"}},
+        {"triggering_actor": {"login": "other"}},
+        {"head_branch": "arbitrary"},
+    ],
+)
+def test_newer_same_tree_failure_vetoes_flex_even_if_ineligible(
+    runson_history, change, conclusion
+):
+    history, key = runson_history
+    newer = dict(runs(history)[0], id=9, conclusion=conclusion, **change)
+    runs(history).insert(0, newer)
+    assert find(history, key=key, provider="self-hosted") is None
+    # An unrelated tree must not block the eligible success.
+    newer.update(head_sha=TIP, display_title=f"Sandbox verification · sandbox · {TIP}")
+    history[f"git/commits/{TIP}"] = {"sha": TIP, "tree": {"sha": TIP}}
+    assert find(history, key=key, provider="self-hosted") == 8
+
+
 @pytest.mark.parametrize(
     "change",
     [
