@@ -31,10 +31,15 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Development, integration, full sandbox, authentication, one billable participant, or offline replay
+        description: Provisioning smoke, development, integration, full sandbox, authentication, one billable participant, or offline replay
         type: choice
         default: sandbox
-        options: [sandbox, development, integration, fireworks-auth, fireworks-session, replay]
+        options: [sandbox, smoke, development, integration, fireworks-auth, fireworks-session, replay]
+      runner:
+        description: Runner for smoke and offline checks on main or phase-7c-runson-flex
+        type: choice
+        default: github
+        options: [github, runson]
       evidence_run:
         description: Source Actions run ID for offline replay only
         type: string
@@ -58,6 +63,64 @@ permissions:
   contents: read
 
 jobs:
+  # Flex accepts labels supplied by workflow authors. Enforce fork approval
+  # outside this file too. The shared selector keeps reuse and checks on
+  # matching images and leaves all Fireworks paths on GitHub-hosted runners.
+  smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'smoke'
+    runs-on: &sandbox-runner >-
+      ${{ github.repository == 'davidbauernet/design-loop' &&
+          ((github.event_name == 'workflow_dispatch' && inputs.runner == 'runson' &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/phase-7c-runson-flex') &&
+            contains(fromJSON('["smoke","development","integration","sandbox"]'), inputs.operation)) ||
+           (vars.SANDBOX_RUNNER == 'runson' &&
+            github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+            (github.event_name == 'push' ||
+             (github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.event.pull_request.author_association == 'OWNER')))) &&
+          fromJSON(format('["runs-on={0}-{1}","cpu=4","ram=8","image=ubuntu24-full-x64","spot=pco","volume=40gb:gp3","ssh=false"]',
+                          github.run_id, matrix.suite || 'control')) ||
+          'ubuntu-24.04' }}
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Check runner provisioning without repository code
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.runner }}
+        run: |
+          set -euo pipefail
+          printf 'runner=%s environment=%s image=%s version=%s kernel=%s\n' \
+            "$RUNNER_NAME" "$RUNNER_ENVIRONMENT" "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$(uname -r)"
+          nproc
+          free -h
+          df -h /
+          if [[ "$REQUESTED" == runson ]]; then
+            [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]
+            # Inspect only public, locally cached image metadata. Never query IMDS.
+            if [[ -r /run/cloud-init/instance-data.json ]]; then
+              jq '.v1 | {cloud_name, region, distro, distro_version}' /run/cloud-init/instance-data.json
+            fi
+            ami=$(sudo -n /usr/bin/cloud-init query ds.meta_data.ami_id 2>/dev/null || true)
+            if [[ "$ami" =~ ^ami-[0-9a-f]{17}$ ]]; then
+              echo "ami=$ami"
+            else
+              echo "AMI unavailable for reuse"
+            fi
+          else
+            [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          fi
+          source /etc/os-release
+          [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(uname -m)" == x86_64 ]]
+          [[ "$EUID" != 0 && -d /run/systemd/system ]]
+          sudo -n true
+          [[ "$(cat /sys/module/apparmor/parameters/enabled)" == Y ]]
+          [[ "$(stat -fc %T /sys/fs/cgroup)" == cgroup2fs ]]
+          for controller in cpu memory pids; do
+            grep -qw "$controller" /sys/fs/cgroup/cgroup.controllers
+          done
+
   replay:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.operation == 'replay' &&
@@ -172,7 +235,7 @@ jobs:
       github.run_attempt == '1' &&
       (github.event_name == 'push' ||
        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
-    runs-on: ubuntu-24.04
+    runs-on: *sandbox-runner
     timeout-minutes: 3
     permissions:
       contents: read
@@ -203,7 +266,7 @@ jobs:
        inputs.operation == 'sandbox' ||
        (inputs.operation == 'fireworks-session' && github.ref == 'refs/heads/phase7-inference' &&
         github.run_attempt == '1' && inputs.approval == 'BILL ONE SESSION'))
-    runs-on: ubuntu-24.04
+    runs-on: *sandbox-runner
     # Only explicit, nonbillable dispatches can select a shorter test suite.
     strategy:
       fail-fast: false
@@ -227,7 +290,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
 
-      - name: Identify the checked-out tree and hosted runner image
+      - name: Identify the checked-out tree and runner image
         id: fingerprint
         if: matrix.suite != 'development'
         run: python3 -I scripts/verification_reuse.py fingerprint >> "$GITHUB_OUTPUT"
@@ -249,7 +312,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends apparmor bubblewrap util-linux
           npm ci --prefix templates/react
           npm ci --prefix browser
-          (cd browser && npx --no-install playwright install chromium)
+          (cd browser && PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" npx --no-install playwright install chromium)
 
       - name: Install the dedicated Bubblewrap launcher and AppArmor profile
         if: matrix.suite != 'development'
@@ -316,7 +379,7 @@ jobs:
       !cancelled() &&
       (github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
        (inputs.operation == 'fireworks-session' && needs.checks.result != 'skipped'))
-    runs-on: ubuntu-24.04
+    runs-on: *sandbox-runner
     timeout-minutes: 3
     permissions: {}
     steps:
