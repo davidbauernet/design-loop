@@ -160,13 +160,13 @@ def test_phase7_push_runs_offline_checks_only():
         assert name in script
 
 
-def test_flex_is_opt_in_and_outside_the_fireworks_trust_boundary():
+def test_flex_defaults_to_owner_checks_and_stays_outside_fireworks():
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
     )
     inputs = workflow[True]["workflow_dispatch"]["inputs"]
-    assert inputs["runner"]["options"] == ["github", "runson"]
-    assert inputs["runner"]["default"] == "github"
+    assert inputs["runner"]["options"] == ["runson", "github"]
+    assert inputs["runner"]["default"] == "runson"
     jobs = workflow["jobs"]
     smoke = jobs["smoke"]
     assert smoke["permissions"] == {}
@@ -192,7 +192,9 @@ def test_flex_is_opt_in_and_outside_the_fireworks_trust_boundary():
         # A skipped ref check must still allow automatic and hosted jobs.
         assert "!cancelled()" in jobs[name]["if"]
     assert "fireworks" not in selector
-    assert "vars.SANDBOX_RUNNER == 'runson'" in selector
+    assert "(!vars.SANDBOX_RUNNER || vars.SANDBOX_RUNNER == 'runson')" in selector
+    assert "github.event_name == 'push'" in selector
+    assert "github.event_name == 'pull_request'" in selector
     assert "github.actor == github.repository_owner" in selector
     assert "github.triggering_actor == github.repository_owner" in selector
     assert (

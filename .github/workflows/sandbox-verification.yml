@@ -37,10 +37,10 @@ on:
         default: sandbox
         options: [sandbox, smoke, development, integration, fireworks-auth, fireworks-session, replay]
       runner:
-        description: Runner for smoke and offline checks on main or phase-7c-runson-flex
+        description: Flex requires the owner on main or phase-7c-runson-flex. Select github for hosted checks.
         type: choice
-        default: github
-        options: [github, runson]
+        default: runson
+        options: [runson, github]
       evidence_run:
         description: Source Actions run ID for offline replay only
         type: string
@@ -95,7 +95,7 @@ jobs:
           github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
           ((github.event_name == 'workflow_dispatch' && inputs.runner == 'runson' &&
             needs.flex_ref.result == 'success') ||
-           (vars.SANDBOX_RUNNER == 'runson' &&
+           ((!vars.SANDBOX_RUNNER || vars.SANDBOX_RUNNER == 'runson') &&
             (github.event_name == 'push' ||
              (github.event_name == 'pull_request' &&
               github.event.pull_request.head.repo.full_name == github.repository &&

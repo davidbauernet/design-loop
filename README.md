@@ -268,11 +268,17 @@ bash scripts/verify-development.sh
 
 ### Selecting a sandbox runner
 
-GitHub-hosted Ubuntu 24.04 is the default. The repository owner can select `runner=runson` on `main` or `phase-7c-runson-flex` for smoke, development, integration or full sandbox checks. A GitHub-hosted job checks the exact branch name, including case, before provisioning Flex for a manual dispatch. Select `runner=github` for a fresh hosted fallback. Fireworks authentication, paid verification and offline replay always stay on GitHub-hosted runners.
+RunsOn Flex is the default for the owner's configured pushes and owner-authored, same-repository pull requests triggered by the owner. Forks and other contributors use GitHub-hosted Ubuntu 24.04. Fireworks authentication, paid verification, participant sessions and offline replay always stay on GitHub-hosted runners.
+
+For manual smoke, development, integration or full sandbox checks, the owner can leave `runner=runson` selected on `main` or `phase-7c-runson-flex`. A GitHub-hosted job checks the exact branch name, including case, before provisioning Flex. For other branches or a one-off fallback, select **github** under **Actions → Sandbox verification → Run workflow**. The equivalent fresh hosted check on `main` is
+
+```sh
+gh workflow run sandbox-verification.yml --ref main -f operation=sandbox -f runner=github
+```
 
 Each Flex job requests a new Ubuntu 24.04 x64 VM in Ohio with 2 vCPUs, 8 GiB RAM and a 40 GiB gp3 root disk. The account's Free plan permits on-demand `m7i-flex.large`. Recheck eligibility before changing families or enabling Spot. Keep SSH and warm pools disabled and the 60-minute instance limit in place.
 
-Leave the repository variable `SANDBOX_RUNNER` unset during evaluation. Setting it to `runson` opts the owner's configured pushes and owner-authored same-repository PRs into Flex. Remove it to revert. Forks use GitHub-hosted runners in this workflow.
+To route automatic checks to GitHub during a Flex outage, set the repository variable `SANDBOX_RUNNER` to `github`. Remove the variable to restore Flex. Manual dispatches follow the selected runner independently.
 
 **Public repository control.** A contributor can edit workflow labels or add another workflow. Require approval for **all external contributors** in GitHub Actions settings before allowing untrusted PR workflows to run. Review the exact proposed commit, including workflow changes and code run by privileged steps, before approving. Protect the default branch and restrict write access to trusted maintainers. The workflow selector alone cannot enforce those rules. Keep the RunsOn App restricted to this repository.
 
