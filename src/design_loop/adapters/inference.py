@@ -268,11 +268,24 @@ class Fireworks:
         self.prompt_digest = agents.digest(self._instructions)
 
     async def invoke(self, view, output_type, max_tokens, *, model, before_send=None):
-        async def check_dispatch(_request):
-            # httpx invokes request hooks after serialization and immediately
-            # before entering the transport. Never share headers with the guard.
+        headers_started = False
+
+        def check_unsent():
+            if headers_started:
+                raise InferenceError("unexpected repeat Fireworks request")
             if before_send is not None:
                 before_send()
+
+        async def check_dispatch(_request):
+            check_unsent()
+
+        async def trace(event, _info):
+            # The pinned HTTP/1.1 transport can spend time connecting after
+            # the request hook. Fence the first write without exposing headers.
+            nonlocal headers_started
+            if event == "http11.send_request_headers.started":
+                check_unsent()
+                headers_started = True
 
         payload = _payload(
             view, output_type, max_tokens, model, instructions=self._instructions
@@ -288,9 +301,16 @@ class Fireworks:
                     timeout=60,
                     follow_redirects=False,
                     trust_env=False,
+                    http2=False,
                     event_hooks={"request": [check_dispatch]},
                 ) as client,
-                client.stream("POST", _CHAT, headers=headers, json=payload) as response,
+                client.stream(
+                    "POST",
+                    _CHAT,
+                    headers=headers,
+                    json=payload,
+                    extensions={"trace": trace},
+                ) as response,
             ):
                 if response.status_code != 200:
                     # Only an explicit rate-limit rejection is safe to retry.

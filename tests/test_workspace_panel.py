@@ -401,6 +401,35 @@ def test_resume_after_pause_before_provider_send(context, monkeypatch):
     )
 
 
+def _fireworks_impression():
+    impression = {
+        "offering": "Banking",
+        "audience": "Households",
+        "first_action": "Look around",
+        "noticed": [],
+    }
+    return json.dumps(
+        {
+            "id": "chatcmpl-1",
+            "model": MODEL,
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(impression),
+                    },
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+            },
+        }
+    ).encode()
+
+
 @pytest.mark.parametrize(
     ("boundary", "command"),
     [
@@ -456,32 +485,7 @@ def test_fireworks_panel_http_stop(context, monkeypatch, boundary, command):
 
     class Stream(httpx2.AsyncByteStream):
         async def __aiter__(self):
-            impression = {
-                "offering": "Banking",
-                "audience": "Households",
-                "first_action": "Look around",
-                "noticed": [],
-            }
-            yield json.dumps(
-                {
-                    "id": "chatcmpl-1",
-                    "model": MODEL,
-                    "choices": [
-                        {
-                            "finish_reason": "stop",
-                            "message": {
-                                "role": "assistant",
-                                "content": json.dumps(impression),
-                            },
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": 100,
-                        "completion_tokens": 20,
-                        "total_tokens": 120,
-                    },
-                }
-            ).encode()
+            yield _fireworks_impression()
 
         async def aclose(self):
             signal()
@@ -519,3 +523,65 @@ def test_fireworks_panel_http_stop(context, monkeypatch, boundary, command):
             ).fetchone()[0]
             == 1
         )
+
+
+@pytest.mark.parametrize("stop_at", ["tls", "headers"])
+def test_fireworks_stop_before_or_after_first_write(context, monkeypatch, stop_at):
+    """Run the pinned HTTP/1.1 transport on an in-memory network stream."""
+    import asyncio
+
+    from httpcore2._backends.auto import AutoBackend
+
+    c = context
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("DESIGN_LOOP_PANEL_FIREWORKS_KEY", "test-bearer-canary")
+    monkeypatch.setattr(workspace_panel.fireworks_auth, "verify_model", lambda *_: 1000)
+    writes = []
+
+    async def stop():
+        with Ledger(c.root) as ledger:
+            _stop(ledger, c.rid, "cancel")
+        await asyncio.sleep(0.35)
+
+    class Network:
+        async def start_tls(self, **kwargs):
+            if stop_at == "tls":
+                await stop()
+            return self
+
+        def get_extra_info(self, _name):
+            return None
+
+        async def write(self, data, timeout=None):
+            writes.append(data)
+            if stop_at == "headers" and len(writes) == 1:
+                await stop()
+
+        async def read(self, max_bytes, timeout=None):
+            body = _fireworks_impression()
+            return (
+                f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                + body
+            )
+
+        async def aclose(self):
+            pass
+
+    async def connect(_backend, **kwargs):
+        return Network()
+
+    monkeypatch.setattr(AutoBackend, "connect_tcp", connect)
+    runtime = c.authorize_panel(request(c))
+    assert workspace_study.collect(c, runtime)
+    assert c.run["status"] == "CANCELLED"
+    result = workspace_panel.audit(c)
+    assert not c.db.execute("SELECT 1 FROM sessions WHERE counted=1").fetchone()
+    assert result["reserved_microdollars"] == result["unknown"] == 0
+    if stop_at == "tls":
+        assert not writes
+        assert result["calls"] == result["spent_microdollars"] == 0
+        assert result["unsent"] == result["released"] == 1
+    else:
+        assert writes[0].startswith(b"POST ")
+        assert result["calls"] == result["settled"] == 1
+        assert result["spent_microdollars"] == 140
