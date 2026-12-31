@@ -1230,6 +1230,7 @@ def run_round(
     iteration_id: str | None = None,
     kind: StudyKind | None = None,
     qa_receipt: Mapping[str, Any] | None = None,
+    inference: dict[str, Any] | None = None,
     impression_reviews: Mapping[str, Sequence[ImpressionReview | Mapping]]
     | None = None,
     required_gate_keys: frozenset[str] = REQUIRED_GATE_KEYS,
@@ -1339,7 +1340,11 @@ def run_round(
             ImpressionReview.model_validate(review)
             for review in remaining_reviews.pop(assignment.id, [])
         ]
-        if reviews and not needed:
+        if inference is not None:
+            needed = needed or bool(reviews and reviews[0].ambiguous)
+            if len(reviews) != (2 if needed else 1) or reviews[-1].ambiguous:
+                raise ValueError("missing resolved human semantic review")
+        elif reviews and not needed:
             raise ValueError(
                 "semantic review does not match an ambiguous first impression"
             )
@@ -1400,6 +1405,14 @@ def run_round(
             ),
             "action_limit": config.limits.actions_per_task,
             "participant_adapter": config.agent_adapter,
+            **(
+                {
+                    "model_protocol": inference["protocol_digest"],
+                    "semantic_policy": "blinded-human-v1",
+                }
+                if inference is not None
+                else {}
+            ),
             "weights": config.weights.model_dump(mode="json"),
             "targets": (study.rubric.thresholds or config.targets).model_dump(
                 mode="json"
@@ -1412,6 +1425,7 @@ def run_round(
         protocol=protocol,
         kind=kind,
         participant_adapter=config.agent_adapter,
+        inference=inference,
         scores=scores,
         gates=qa,
         gate_passed=gate_passed,

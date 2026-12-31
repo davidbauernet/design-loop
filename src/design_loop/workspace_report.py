@@ -204,6 +204,80 @@ def _metrics(report: RoundReport) -> str:
     return _table(("Measure", *[title for title, _ in groups]), rows) + _items(missing)
 
 
+def _inference(data):
+    if not data:
+        return ""
+
+    def usd(key):
+        return f"${data[key] / 1_000_000:.6f}"
+
+    return f"""<h3>Model and panel costs</h3>
+    <p>{_esc(data["provider"])} · <code>{_esc(data["model"])}</code> · {
+        _esc(data["calls"])
+    } requests</p>
+    <p>USD per million tokens · {_esc(data["input_rate"])} input · {
+        _esc(data["output_rate"])
+    } output</p>
+    {
+        _table(
+            ("Settled", "Outstanding", "Panel cap", "Run cap"),
+            [
+                tuple(
+                    usd(key)
+                    for key in (
+                        "spent_microdollars",
+                        "reserved_microdollars",
+                        "panel_cap_microdollars",
+                        "run_cap_microdollars",
+                    )
+                )
+            ],
+        )
+    }
+    <small>Uncertain charges · {
+        _esc(data["unknown"])
+    }. Outstanding reservations consume the cap.
+    Participant prompt digest · <code>{_esc(data["prompt_digest"])}</code></small>"""
+
+
+def _judgments(report, evidence):
+    if not report.inference:
+        return ""
+    rows = []
+    for attempt in report.attempts:
+        for index, review in enumerate(attempt.impression_reviews, 1):
+            rows.append(
+                (
+                    evidence.link(
+                        attempt.first_impression_ref, attempt.session_id, "sessions"
+                    ),
+                    f"{index} · {_esc(review.reviewer)}"
+                    + (" · flagged" if review.ambiguous else ""),
+                    "Yes" if review.offering else "No",
+                    "Yes" if review.audience else "No",
+                    _esc(", ".join(review.cues)) or "None",
+                    _esc(review.rationale),
+                )
+            )
+    if not rows:
+        return '<p class="note">No eligible first impressions were available for review.</p>'
+    return (
+        "<h3>Blinded first-impression reviews</h3>"
+        "<p>Reviewer identities were attested by the operator. A second judgment resolves a non-exact or flagged answer. Only the final judgment counts.</p>"
+        + _table(
+            (
+                "Session · answer",
+                "Review",
+                "Offering",
+                "Audience",
+                "Credited cues",
+                "Rationale",
+            ),
+            rows,
+        )
+    )
+
+
 def _sessions(report: RoundReport, evidence: Evidence) -> str:
     attempts = defaultdict(list)
     for attempt in report.attempts:
@@ -230,6 +304,9 @@ def _sessions(report: RoundReport, evidence: Evidence) -> str:
             links = " · ".join(
                 evidence.link(attempt.artifacts[key], label, "sessions")
                 for key, label in (
+                    ("initial", "Initial view"),
+                    ("first_impression", "First impression"),
+                    ("interview", "Interview"),
                     ("events", "Events"),
                     ("video", "Replay"),
                     ("trace", "Trace"),
@@ -259,7 +336,15 @@ def _sessions(report: RoundReport, evidence: Evidence) -> str:
                     (
                         "First impression",
                         impression.offering + " · " + impression.audience,
-                    )
+                    ),
+                    (
+                        "First action",
+                        impression.first_action,
+                    ),
+                    (
+                        "Noticed",
+                        " · ".join(impression.noticed) or "None reported",
+                    ),
                 ]
                 if impression
                 else []
@@ -269,6 +354,8 @@ def _sessions(report: RoundReport, evidence: Evidence) -> str:
                     ("Helped", interview.helped),
                     ("Confusing", interview.confusion),
                     ("Needs", interview.needed),
+                    ("Confidence", f"{interview.trust_rating}/5"),
+                    ("Would continue", "Yes" if interview.would_continue else "No"),
                 ]
             if quotes:
                 details = "".join(
@@ -516,7 +603,12 @@ def _finding_replay(item: dict, evidence: Evidence, frames: dict[str, Frame]) ->
         evidence.link(item.get(key), label, "sessions")
         for key, label in (
             ("screenshot_ref", "Action image"),
-            ("event_ref", "Event log"),
+            (
+                "event_ref",
+                "First impression"
+                if str(item.get("event_ref")).endswith("first-impression.json")
+                else "Event log",
+            ),
             ("video_ref", "Replay"),
             ("trace_ref", "Trace"),
             ("interview_ref", "Interview"),
@@ -649,6 +741,7 @@ def _finding(
       <p class="goal">{_esc(item.get("goal", ""))}</p>
       <h3>{_esc(item.get("observation", "Finding"))}</h3>
       <div class="links">{" · ".join(links)}</div>
+      <p>{_esc(_label(item.get("category", "unclassified")))} · Owner {_esc(_label(item.get("owner", "unassigned")))}</p>
       <p><strong>Proposed revision</strong> {_esc(item.get("recommendation", ""))}</p>
       <p><strong>Acceptance check</strong> {_esc(item.get("acceptance_check", ""))}</p>
       {"".join(_finding_replay(sample, evidence, frames) for sample in item.get("anchors", []))}
@@ -806,7 +899,9 @@ def render(
 </section>
 <section id="study" aria-labelledby="study-title"><div class="section-head"><div><p class="eyebrow">Locked study protocol</p><h2 id="study-title">Study results</h2></div><span>{_esc(adapter)}</span></div>
 {_metrics(report)}
+{_inference(report.inference)}
 <h3>Task matrix</h3>{_sessions(report, evidence)}
+{_judgments(report, evidence)}
 <h3>Comparison</h3>{_comparisons(report)}
 <h3>Limitations</h3>{_items(limitations)}</section>
 <section id="quality" aria-labelledby="quality-title"><div class="section-head"><div><p class="eyebrow">Release evidence</p><h2 id="quality-title">Quality gates</h2></div></div>{_gates(report, evidence)}</section>
