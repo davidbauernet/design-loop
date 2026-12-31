@@ -19,8 +19,10 @@ if [[ -z $relative || $relative == / || $relative != /*.service ]]; then
 fi
 base="/sys/fs/cgroup$relative"
 printf 'Runner uid=%s, delegated group=%s\n' "$EUID" "$base"
+# Select the private copy inside the service, after systemd sets up PATH.
+export PATH="/usr/lib/design-loop-ci:$PATH"
 launcher=$(command -v bwrap || true)
-if [[ $launcher != /run/design-loop-ci/bwrap || $(stat -c '%u:%g:%a' "$launcher") != 0:0:755 ]]; then
+if [[ $launcher != /usr/lib/design-loop-ci/bwrap || $(stat -c '%u:%g:%a' "$launcher") != 0:0:755 ]]; then
   echo "Expected the root-owned CI Bubblewrap launcher, found ${launcher:-none}" >&2
   exit 1
 fi
@@ -56,7 +58,7 @@ status=0
   tests/test_contracts_v3.py tests/test_prompts_v3.py tests/test_migration_v3.py \
   tests/test_job_cli.py tests/test_workspace.py tests/test_workspace_backup.py \
   tests/test_penny_design.py tests/test_workspace_build.py tests/test_release.py \
-  tests/test_research.py tests/test_fireworks_auth.py tests/test_fireworks_ci.py tests/test_inference.py \
+  tests/test_research.py tests/test_fireworks_auth.py tests/test_fireworks_ci.py tests/test_verification_reuse.py tests/test_inference.py \
   tests/test_workspace_{research,session,feedback,report}.py \
   tests/test_workspace_{archive,revision,history,validation}.py tests/test_archive_views.py \
   tests/test_workspace_{automation,directions,readonly,presentation,index,live}.py \
