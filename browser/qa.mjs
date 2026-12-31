@@ -379,7 +379,15 @@ export async function verifyBehavior(browser, options, device) {
   const currentTab = () => tabs().locator('[aria-current="page"]');
   // History updates precede React's route commit and focus effect. Observe
   // the actual focused element using the same bounded wait as the page.
-  const expectFocus = (element) => element.and(page.locator(":focus")).waitFor({ state: "attached" });
+  async function expectFocus(element) {
+    try {
+      await element.and(page.locator(":focus")).waitFor({ state: "attached" });
+    } catch (error) {
+      if (error.name !== "TimeoutError") throw error;
+      // The evidence summary retains only the first line of a failed check.
+      throw new Error(`Timed out waiting for keyboard focus on ${element}`, { cause: error });
+    }
+  }
   const labels = sectionLabels(options.version);
   async function editorIs(section) {
     const path = routeFor(section, true);
@@ -505,22 +513,26 @@ export async function verifyBehavior(browser, options, device) {
       await runtime.open("/account");
       await edit().focus();
       await page.keyboard.press("Enter");
-      await pathIs(routeFor("personal", true));
+      await editorIs("personal");
       await expectFocus(page.locator("main"));
       await page.getByRole("link", { name: /Professional Information|Job & Employer/ }).focus();
       await page.keyboard.press("Enter");
-      await pathIs(routeFor("professional", true));
+      await editorIs("professional");
+      // Wait for the route's focus effect before moving into the form.
+      await expectFocus(page.locator("main"));
       await title().focus();
+      await expectFocus(title());
       await page.keyboard.press("Control+a");
       await page.keyboard.press("Backspace");
+      assert.equal(await title().inputValue(), "", "Keyboard did not clear the job title");
       await page.keyboard.press("Tab");
-      assert.equal(await page.getByRole("textbox", { name: "Employer" }).evaluate((element) => element === document.activeElement), true);
+      await expectFocus(employer());
       await page.keyboard.press("Tab");
-      assert.equal(await saveButton().evaluate((element) => element === document.activeElement), true);
+      await expectFocus(saveButton());
       await page.keyboard.press("Enter");
       await check("title.required", async () => {
         await page.getByText("Enter a job title.").waitFor();
-        assert.equal(await title().evaluate((element) => element === document.activeElement), true);
+        await expectFocus(title());
         assert.deepEqual(runtime.readFixture(), startingFixture);
         await runtime.capture("validation.png");
       });

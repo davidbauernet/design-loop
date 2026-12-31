@@ -40,6 +40,7 @@ status=0
   --junitxml="$out/sandbox.xml" || status=1
 DESIGN_LOOP_CANVAS_E2E=1 .venv/bin/python -m pytest -q tests/test_penny_canvas_browser.py || status=1
 node --test browser/test/canvas-guard.test.mjs || status=1
+node --test --test-name-pattern='keyboard navigation' browser/test/worker.test.mjs || status=1
 # Only workspace job clients run under Bubblewrap. The pinned fixture build
 # and independent browser checks run as the unprivileged service account.
 if .venv/bin/python scripts/phase3.py --sandbox-jobs | tee "$out/phase3.json"; then

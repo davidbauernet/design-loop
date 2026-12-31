@@ -195,6 +195,35 @@ test("browser context checks the selected fixture digest before dispatch", async
   await assert.rejects(createContext(browser, options), /fixture digest differs/);
 });
 
+test("keyboard navigation waits for the professional editor's route focus", async () => {
+  const transitions = [];
+  const delayedBrowser = {
+    async newContext(options) {
+      const context = await browser.newContext(options);
+      await context.exposeFunction("recordFocus", (id) => transitions.push(id));
+      await context.addInitScript(() => {
+        document.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" || event.target.dataset.geometry !== "tab-professional") return;
+          // Let the new fields render before the navigation effect moves focus.
+          const main = document.querySelector("main");
+          main.focus = function (...args) {
+            delete this.focus;
+            setTimeout(() => this.focus(...args), 200);
+          };
+          document.addEventListener("focusin", ({ target }) => window.recordFocus(target.id));
+        });
+      });
+      return context;
+    },
+  };
+  const result = await verifyBehavior(delayedBrowser, settings(1, "late-focus"), "desktop");
+  assert.deepEqual(transitions.slice(0, 2), ["main", "title"]);
+  for (const key of ["profile.keyboard", "title.required"]) {
+    const check = result.checks.find((row) => row.key === key);
+    assert.equal(check?.result, "pass", check?.reason);
+  }
+});
+
 test("broken assets, wrong destination, lost return focus, and failed save each leave evidence", async () => {
   const broken = await createContext(browser, {
     ...settings(1, "broken-asset"), device: "desktop", trace: false, fault: "broken_asset",

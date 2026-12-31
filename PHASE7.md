@@ -2,11 +2,15 @@
 
 The [manual workflow](.github/workflows/sandbox-verification.yml) has four operations. Its default, `sandbox`, runs the offline checks. No push, pull request or scheduled job receives Fireworks identity permissions. Phase 6 runs on its own scripted project. The participant job consumes a copy made before the first study. One simulated participant supplies protocol evidence only.
 
-## Review before enabling access
+## Verified observation
 
-The integrated workflow requires `phase7-inference`. The existing GitHub environment is restricted to `phase4.5-fireworks` pending review. Leave that restriction in place during review. A push to the integration branch can test the sandbox, browser, simulated inference, archives and Phase 6 modes without granting Fireworks access.
+[Session #17](https://github.com/davidbauernet/design-loop/actions/runs/52870200711) recorded one blinded Penny participant using `accounts/fireworks/models/glm-5p3-flash`. The participant completed eight browser actions over ten model calls. The ledger settled $0.005142 with no outstanding reservation. [Offline replay #22](https://github.com/davidbauernet/design-loop/actions/runs/52905218755) verified 402 artifacts and confirmed that the observation counted. The study remains unscored.
 
-After approval, an administrator can use `bash scripts/fireworks-environment.sh --migrate-from-phase45` to replace the single old branch policy in place. This withdraws the old branch's access. Check for outstanding runs first. Confirm the Fireworks trust conditions independently with the provider administrator. The GitHub helper cannot change the provider binding. Never add a wildcard or allow both branches as a shortcut.
+Use `operation=replay` with `evidence_run=52870200711` to recheck the existing observation while the artifact is retained. No further paid session is needed for this milestone.
+
+## Deployment boundary
+
+The GitHub environment was migrated from `phase4.5-fireworks` to `phase7-inference`. Keep the single exact branch policy. A push to the integration branch tests the sandbox, browser, simulated inference, archives and Phase 6 modes without granting Fireworks access. Confirm the Fireworks trust conditions independently with the provider administrator. The GitHub helper cannot change the provider binding.
 
 ## Verify the identity first
 
