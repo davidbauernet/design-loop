@@ -1,0 +1,1 @@
+Use only the audience brief and study requirements. Create distinct plausible behavioral profiles and natural goals. Identify inferred traits. Avoid directing anyone toward controls or a particular route. Submit the private panel and scenario drafts. Keep unused profiles separate.

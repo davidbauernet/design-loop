@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "boards": [
+    {
+      "id": "current",
+      "title": "Current design"
+    }
+  ],
+  "frames": [
+    {
+      "id": "overview-desktop",
+      "board": "current",
+      "title": "Account overview",
+      "screen": "account.overview",
+      "state": "signed-in",
+      "device": "desktop",
+      "width": 1440,
+      "height": 900,
+      "x": 0,
+      "y": 0,
+      "component": "AccountOverview",
+      "fixture_ref": "account.signed-in"
+    },
+    {
+      "id": "overview-mobile",
+      "board": "current",
+      "title": "Account overview",
+      "screen": "account.overview",
+      "state": "signed-in",
+      "device": "mobile",
+      "width": 390,
+      "height": 844,
+      "x": 1520,
+      "y": 0,
+      "component": "AccountOverview",
+      "fixture_ref": "account.signed-in"
+    }
+  ]
+}

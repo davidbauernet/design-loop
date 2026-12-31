@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "design-loop"
+version = "0.1.0"
+description = "Truecanvas and React design iteration controller"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.11,<3", "PyYAML>=6,<7", "openai-agents>=0.4,<1", "httpx2>=2.18,<3"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10", "ruff", "setuptools==84.2.1"]
+
+[project.scripts]
+design-loop = "design_loop.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+design_loop = ["job_cli.mjs", "storage/*.sql", "storage/migrations/*.sql"]

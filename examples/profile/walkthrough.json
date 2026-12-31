@@ -1,0 +1,11 @@
+{
+  "title": "Finding job details",
+  "order": ["audience", "overview-mobile", "intent", "result", "decision", "wider"],
+  "cards": [
+    {"id": "audience", "kind": "brief", "ref": "audience", "x": -530, "y": 0},
+    {"id": "intent", "kind": "note", "text": "Can people find **job details** without help?", "x": -530, "y": 480},
+    {"id": "result", "kind": "metric", "ref": "completion", "x": -530, "y": 960},
+    {"id": "decision", "kind": "decision", "ref": "CLR-001", "x": -530, "y": 1440},
+    {"id": "wider", "kind": "image", "ref": "overview-desktop", "x": -530, "y": 1920}
+  ]
+}

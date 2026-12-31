@@ -1,0 +1,53 @@
+schema_version: 1
+mode: supervised
+branch: main
+paper_adapter: auto
+agent_adapter: sdk
+max_iterations: 3
+panel:
+  recurring: 6
+  fresh: 2
+  holdout: 8
+devices:
+  desktop: {width: 1440, height: 900, scale: 1}
+  mobile: {width: 390, height: 844, scale: 1}
+browser:
+  engine: chromium
+  locale: en-US
+  timezone: UTC
+  record_video: true
+  trace: true
+  screenshots: true
+limits:
+  parallel_sessions: 3
+  actions_per_task: 25
+  session_minutes: 15
+  session_retries: 2
+  transient_retries: 2
+  fidelity_repairs: 3
+  clarification_rounds: 3
+  lease_seconds: 120
+  heartbeat_seconds: 30
+  max_output_tokens_per_call: 4096
+  cost_limit_usd: null
+  recording_retention_days: 30
+gates:
+  geometry_px: 4
+  pixel_fraction: 0.02
+  pixelmatch_threshold: 0.1
+  critical_allowed: 0
+  accessibility: WCAG-2.2-AA
+weights:
+  completion: 30
+  comprehension: 15
+  discovery: 15
+  trust: 10
+  efficiency: 10
+  clarity: 10
+  accessibility: 10
+targets:
+  completion: 90
+  comprehension: 90
+  plateau_points: 3
+  plateau_rounds: 2
+  regression_points: 5

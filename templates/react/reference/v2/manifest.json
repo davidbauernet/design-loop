@@ -1,0 +1,1715 @@
+{
+  "fixture": "penny-offline-rendered-reference",
+  "version": 2,
+  "mask_policy": "No dynamic areas are masked.",
+  "screens": {
+    "desktop": {
+      "dashboard": {
+        "image": "desktop-dashboard.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 200,
+            "y": 168.5,
+            "width": 1040,
+            "height": 84.265625
+          },
+          "budget": {
+            "x": 200,
+            "y": 335.765625,
+            "width": 1040,
+            "height": 313.1875
+          }
+        },
+        "masks": []
+      },
+      "overview": {
+        "image": "desktop-overview.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 275.78125,
+            "height": 73.5
+          },
+          "edit-profile": {
+            "x": 1029.453125,
+            "y": 182.25,
+            "width": 130.546875,
+            "height": 46
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 340.515625
+          },
+          "section-personal": {
+            "x": 315,
+            "y": 439.515625,
+            "width": 810,
+            "height": 46
+          },
+          "section-professional": {
+            "x": 315,
+            "y": 485.515625,
+            "width": 810,
+            "height": 46
+          },
+          "section-preferences": {
+            "x": 315,
+            "y": 531.515625,
+            "width": 810,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "personal": {
+        "image": "desktop-personal.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 275.78125,
+            "height": 73.5
+          },
+          "edit-profile": {
+            "x": 1029.453125,
+            "y": 182.25,
+            "width": 130.546875,
+            "height": 46
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 246.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          }
+        },
+        "masks": []
+      },
+      "personal-editor": {
+        "image": "desktop-personal-editor.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 340.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 620.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "save": {
+            "x": 315,
+            "y": 531.515625,
+            "width": 153.078125,
+            "height": 46
+          },
+          "name": {
+            "x": 315,
+            "y": 461.515625,
+            "width": 396,
+            "height": 46
+          },
+          "email": {
+            "x": 729,
+            "y": 461.515625,
+            "width": 396,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "professional": {
+        "image": "desktop-professional.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 275.78125,
+            "height": 73.5
+          },
+          "edit-profile": {
+            "x": 1029.453125,
+            "y": 182.25,
+            "width": 130.546875,
+            "height": 46
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 246.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          }
+        },
+        "masks": []
+      },
+      "professional-editor": {
+        "image": "desktop-professional-editor.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 340.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 620.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "save": {
+            "x": 315,
+            "y": 531.515625,
+            "width": 153.078125,
+            "height": 46
+          },
+          "title": {
+            "x": 315,
+            "y": 461.515625,
+            "width": 396,
+            "height": 46
+          },
+          "employer": {
+            "x": 729,
+            "y": 461.515625,
+            "width": 396,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "preferences": {
+        "image": "desktop-preferences.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 275.78125,
+            "height": 73.5
+          },
+          "edit-profile": {
+            "x": 1029.453125,
+            "y": 182.25,
+            "width": 130.546875,
+            "height": 46
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 246.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          }
+        },
+        "masks": []
+      },
+      "preferences-editor": {
+        "image": "desktop-preferences-editor.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 311.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 591.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "save": {
+            "x": 315,
+            "y": 502.515625,
+            "width": 153.078125,
+            "height": 46
+          },
+          "notifications": {
+            "x": 315,
+            "y": 434.515625,
+            "width": 238.25,
+            "height": 44
+          }
+        },
+        "masks": []
+      },
+      "loading": {
+        "image": "desktop-loading.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 221.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 501.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "loading": {
+            "x": 315,
+            "y": 434.515625,
+            "width": 810,
+            "height": 24
+          }
+        },
+        "masks": []
+      },
+      "load-error": {
+        "image": "desktop-load-error.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 279.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 559.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "load-error": {
+            "x": 315,
+            "y": 434.515625,
+            "width": 810,
+            "height": 82
+          },
+          "load-retry": {
+            "x": 315,
+            "y": 470.515625,
+            "width": 117.3125,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "title-required": {
+        "image": "desktop-title-required.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 367.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 647.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "title": {
+            "x": 315,
+            "y": 461.515625,
+            "width": 396,
+            "height": 46
+          },
+          "title-error": {
+            "x": 315,
+            "y": 513.515625,
+            "width": 396,
+            "height": 21
+          },
+          "save": {
+            "x": 315,
+            "y": 558.515625,
+            "width": 153.078125,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "save-progress": {
+        "image": "desktop-save-progress.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 340.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 620.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "title": {
+            "x": 315,
+            "y": 461.515625,
+            "width": 396,
+            "height": 46
+          },
+          "save": {
+            "x": 315,
+            "y": 531.515625,
+            "width": 108.625,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "save-error": {
+        "image": "desktop-save-error.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 380.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 660.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "title": {
+            "x": 315,
+            "y": 461.515625,
+            "width": 396,
+            "height": 46
+          },
+          "save": {
+            "x": 315,
+            "y": 531.515625,
+            "width": 153.078125,
+            "height": 46
+          },
+          "save-error": {
+            "x": 315,
+            "y": 593.515625,
+            "width": 810,
+            "height": 24
+          }
+        },
+        "masks": []
+      },
+      "save-success": {
+        "image": "desktop-save-success.png",
+        "rects": {
+          "account-link": {
+            "x": 1113.421875,
+            "y": 17,
+            "width": 126.578125,
+            "height": 44
+          },
+          "heading": {
+            "x": 280,
+            "y": 168.5,
+            "width": 261.765625,
+            "height": 73.5
+          },
+          "profile-panel": {
+            "x": 280,
+            "y": 272,
+            "width": 880,
+            "height": 340.515625
+          },
+          "tabs": {
+            "x": 281,
+            "y": 273,
+            "width": 878,
+            "height": 69
+          },
+          "back": {
+            "x": 280,
+            "y": 620.515625,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 293,
+            "y": 285,
+            "width": 147.359375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 444.359375,
+            "y": 285,
+            "width": 145.03125,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 593.390625,
+            "y": 285,
+            "width": 184.28125,
+            "height": 44
+          },
+          "title": {
+            "x": 315,
+            "y": 461.515625,
+            "width": 396,
+            "height": 46
+          },
+          "save": {
+            "x": 315,
+            "y": 531.515625,
+            "width": 153.078125,
+            "height": 46
+          },
+          "save-status": {
+            "x": 480.078125,
+            "y": 542.515625,
+            "width": 120.390625,
+            "height": 24
+          }
+        },
+        "masks": []
+      }
+    },
+    "mobile": {
+      "dashboard": {
+        "image": "mobile-dashboard.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 354,
+            "height": 49.96875
+          },
+          "budget": {
+            "x": 18,
+            "y": 270.46875,
+            "width": 354,
+            "height": 439.6875
+          }
+        },
+        "masks": []
+      },
+      "overview": {
+        "image": "mobile-overview.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 180.1875,
+            "height": 48.015625
+          },
+          "edit-profile": {
+            "x": 253.453125,
+            "y": 132.5,
+            "width": 118.546875,
+            "height": 46
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 380.15625
+          },
+          "section-personal": {
+            "x": 35,
+            "y": 418.671875,
+            "width": 320,
+            "height": 46
+          },
+          "section-professional": {
+            "x": 35,
+            "y": 464.671875,
+            "width": 320,
+            "height": 46
+          },
+          "section-preferences": {
+            "x": 35,
+            "y": 510.671875,
+            "width": 320,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "personal": {
+        "image": "mobile-personal.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 180.1875,
+            "height": 48.015625
+          },
+          "edit-profile": {
+            "x": 253.453125,
+            "y": 132.5,
+            "width": 118.546875,
+            "height": 46
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 326.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          }
+        },
+        "masks": []
+      },
+      "personal-editor": {
+        "image": "mobile-personal-editor.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 444.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 653.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "save": {
+            "x": 35,
+            "y": 574.671875,
+            "width": 141.078125,
+            "height": 46
+          },
+          "name": {
+            "x": 35,
+            "y": 417.671875,
+            "width": 320,
+            "height": 46
+          },
+          "email": {
+            "x": 35,
+            "y": 504.671875,
+            "width": 320,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "professional": {
+        "image": "mobile-professional.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 180.1875,
+            "height": 48.015625
+          },
+          "edit-profile": {
+            "x": 253.453125,
+            "y": 132.5,
+            "width": 118.546875,
+            "height": 46
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 326.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          }
+        },
+        "masks": []
+      },
+      "professional-editor": {
+        "image": "mobile-professional-editor.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 444.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 653.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "save": {
+            "x": 35,
+            "y": 574.671875,
+            "width": 141.078125,
+            "height": 46
+          },
+          "title": {
+            "x": 35,
+            "y": 417.671875,
+            "width": 320,
+            "height": 46
+          },
+          "employer": {
+            "x": 35,
+            "y": 504.671875,
+            "width": 320,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "preferences": {
+        "image": "mobile-preferences.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 180.1875,
+            "height": 48.015625
+          },
+          "edit-profile": {
+            "x": 253.453125,
+            "y": 132.5,
+            "width": 118.546875,
+            "height": 46
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 263.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          }
+        },
+        "masks": []
+      },
+      "preferences-editor": {
+        "image": "mobile-preferences-editor.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 328.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 537.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "save": {
+            "x": 35,
+            "y": 458.671875,
+            "width": 141.078125,
+            "height": 46
+          },
+          "notifications": {
+            "x": 35,
+            "y": 390.671875,
+            "width": 238.25,
+            "height": 44
+          }
+        },
+        "masks": []
+      },
+      "loading": {
+        "image": "mobile-loading.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 238.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 447.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "loading": {
+            "x": 35,
+            "y": 390.671875,
+            "width": 320,
+            "height": 24
+          }
+        },
+        "masks": []
+      },
+      "load-error": {
+        "image": "mobile-load-error.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 296.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 505.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "load-error": {
+            "x": 35,
+            "y": 390.671875,
+            "width": 320,
+            "height": 82
+          },
+          "load-retry": {
+            "x": 35,
+            "y": 426.671875,
+            "width": 105.3125,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "title-required": {
+        "image": "mobile-title-required.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 471.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 680.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "title": {
+            "x": 35,
+            "y": 417.671875,
+            "width": 320,
+            "height": 46
+          },
+          "title-error": {
+            "x": 35,
+            "y": 469.671875,
+            "width": 320,
+            "height": 21
+          },
+          "save": {
+            "x": 35,
+            "y": 601.671875,
+            "width": 141.078125,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "save-progress": {
+        "image": "mobile-save-progress.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 444.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 653.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "title": {
+            "x": 35,
+            "y": 417.671875,
+            "width": 320,
+            "height": 46
+          },
+          "save": {
+            "x": 35,
+            "y": 574.671875,
+            "width": 96.625,
+            "height": 46
+          }
+        },
+        "masks": []
+      },
+      "save-error": {
+        "image": "mobile-save-error.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 508.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 717.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "title": {
+            "x": 35,
+            "y": 417.671875,
+            "width": 320,
+            "height": 46
+          },
+          "save": {
+            "x": 35,
+            "y": 574.671875,
+            "width": 141.078125,
+            "height": 46
+          },
+          "save-error": {
+            "x": 35,
+            "y": 636.671875,
+            "width": 320,
+            "height": 48
+          }
+        },
+        "masks": []
+      },
+      "save-success": {
+        "image": "mobile-save-success.png",
+        "rects": {
+          "account-link": {
+            "x": 271.625,
+            "y": 11,
+            "width": 100.375,
+            "height": 44
+          },
+          "heading": {
+            "x": 18,
+            "y": 132.5,
+            "width": 171.015625,
+            "height": 48.015625
+          },
+          "profile-panel": {
+            "x": 18,
+            "y": 201.515625,
+            "width": 354,
+            "height": 444.15625
+          },
+          "tabs": {
+            "x": 19,
+            "y": 202.515625,
+            "width": 352,
+            "height": 109
+          },
+          "back": {
+            "x": 18,
+            "y": 653.671875,
+            "width": 130.859375,
+            "height": 44
+          },
+          "tab-personal": {
+            "x": 27,
+            "y": 210.515625,
+            "width": 115.984375,
+            "height": 44
+          },
+          "tab-professional": {
+            "x": 146.984375,
+            "y": 210.515625,
+            "width": 113.96875,
+            "height": 44
+          },
+          "tab-preferences": {
+            "x": 27,
+            "y": 258.515625,
+            "width": 147.96875,
+            "height": 44
+          },
+          "title": {
+            "x": 35,
+            "y": 417.671875,
+            "width": 320,
+            "height": 46
+          },
+          "save": {
+            "x": 35,
+            "y": 574.671875,
+            "width": 141.078125,
+            "height": 46
+          },
+          "save-status": {
+            "x": 188.078125,
+            "y": 585.671875,
+            "width": 120.390625,
+            "height": 24
+          }
+        },
+        "masks": []
+      }
+    }
+  }
+}

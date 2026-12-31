@@ -1,0 +1,345 @@
+name: Sandbox verification
+
+on:
+  push:
+    branches: [phase1-truecanvas, phase2-controller, phase3-edit-profile, phase4-research-review, phase5-archives, phase6a-validation, phase6-modes, phase7-inference]
+  pull_request:
+    paths:
+      - .github/workflows/sandbox-verification.yml
+      - scripts/verify-sandbox.sh
+      - scripts/verify-development.sh
+      - scripts/phase3.py
+      - scripts/phase4.py
+      - scripts/phase5.py
+      - scripts/phase6a.py
+      - scripts/phase6.py
+      - scripts/phase45.py
+      - scripts/fireworks-environment.sh
+      - scripts/penny-frame-smoke.mjs
+      - src/design_loop/**
+      - tests/**
+      - prompts/**
+      - .agents/skills/design-loop/**
+      - templates/react/**
+      - browser/**
+      - examples/profile/**
+      - requirements.lock
+      - pyproject.toml
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Development, integration, full sandbox, authentication, one billable participant, or offline replay
+        type: choice
+        default: sandbox
+        options: [sandbox, development, integration, fireworks-auth, fireworks-session, replay]
+      evidence_run:
+        description: Source Actions run ID for offline replay only
+        type: string
+      model:
+        description: Canonical serverless model ID (session only)
+        type: string
+      input_rate:
+        description: Approved USD per million uncached input tokens
+        type: string
+      output_rate:
+        description: Approved USD per million output tokens
+        type: string
+      cap_usd:
+        description: Maximum session spend in USD
+        type: string
+      approval:
+        description: Type BILL ONE SESSION to authorize a single paid dispatch
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'replay' &&
+      github.repository == 'davidbauernet/design-loop' &&
+      github.ref == 'refs/heads/phase7-inference'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install the locked verifier
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+          .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+      - name: Fetch and verify the original evidence artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.evidence_run }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]*$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$SOURCE_RUN" | jq -e '
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            .head_branch == env.GITHUB_REF_NAME and .event == "workflow_dispatch" and
+            .path == ".github/workflows/sandbox-verification.yml" and .status == "completed"'
+          download_artifact() {
+            local name=$1 file=$2 artifact id digest
+            artifact=$(gh api "$api/runs/$SOURCE_RUN/artifacts?name=$name")
+            id=$(jq -er --arg name "$name" 'select(.total_count == 1) | .artifacts[0] |
+              select(.name == $name and .expired == false) | .id' <<<"$artifact")
+            digest=$(jq -er '.artifacts[0].digest' <<<"$artifact")
+            [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh api "$api/artifacts/$id/zip" > "$file"
+            echo "${digest#sha256:}  $file" | sha256sum --check
+            echo "Verified artifact $id $digest from run $SOURCE_RUN"
+          }
+          download_artifact participant-evidence evidence.zip
+          version=$(unzip -p evidence.zip artifact-index.json | jq -er '.schema_version')
+          case "$version" in
+            1) ;; # Standalone legacy backup
+            2) download_artifact penny-release release.zip ;;
+            *) exit 1 ;;
+          esac
+      - name: Restore and audit without provider credentials
+        run: |
+          umask 077
+          .venv/bin/python -I - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          def extract(path, target):
+              sizes = Counter()
+              with ZipFile(path) as archive:
+                  for item in archive.infolist():
+                      if "/candidates/" in item.filename:
+                          group = "QA traces" if item.filename.endswith("/trace.zip") else "Other candidate files"
+                      elif "/sessions/" in item.filename:
+                          group = "Participant evidence"
+                      else:
+                          group = "Project and ledger"
+                      sizes[group] += item.compress_size
+                  print(target, "Compressed bytes by group", dict(sizes))
+                  archive.extractall(target)
+
+          extract("evidence.zip", "participant-evidence")
+          if Path("release.zip").exists():
+              extract("release.zip", "penny-release")
+          PY
+          args=()
+          if [[ -f release.zip ]]; then args=(--base penny-release); fi
+          .venv/bin/python -I scripts/phase45.py --replay participant-evidence "${args[@]}"
+
+  authenticate:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'davidbauernet/design-loop' &&
+      github.ref == 'refs/heads/phase7-inference' &&
+      (inputs.operation == 'fireworks-auth' ||
+       (inputs.operation == 'fireworks-session' && github.run_attempt == '1' &&
+        inputs.approval == 'BILL ONE SESSION'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: fireworks-inference
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the dedicated deployment branch policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fireworks-environment.sh
+      - name: Verify Fireworks federation and read the model catalog
+        run: python3 -I src/design_loop/adapters/fireworks_auth.py
+
+  checks:
+    if: >-
+      inputs.operation == 'development' || inputs.operation == 'integration' ||
+      github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
+      (inputs.operation == 'fireworks-session' && github.ref == 'refs/heads/phase7-inference' &&
+       github.run_attempt == '1' && inputs.approval == 'BILL ONE SESSION')
+    runs-on: ubuntu-24.04
+    # Only explicit, nonbillable dispatches can select a shorter test suite.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.operation == 'development' && '["development"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.operation == 'integration' && '["integration"]' ||
+            '["core","autonomous","creative_director","research_only","supervised"]'
+          ) }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install locked Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes -r requirements.lock
+          .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+
+      - name: Run development checks
+        if: matrix.suite == 'development'
+        run: bash scripts/verify-development.sh
+
+      - name: Install the sandbox tools and locked browser dependencies
+        if: matrix.suite != 'development'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apparmor bubblewrap util-linux
+          npm ci --prefix templates/react
+          npm ci --prefix browser
+          (cd browser && npx --no-install playwright install chromium)
+
+      - name: Install the dedicated Bubblewrap launcher and AppArmor profile
+        if: matrix.suite != 'development'
+        run: |
+          # Hosted kernels can enforce user namespace restrictions even when
+          # the runner's sysctl does not report 1. Scope this to our copy only.
+          sudo install -D -o root -g root -m 0755 /usr/bin/bwrap /run/design-loop-ci/bwrap
+          sudo apparmor_parser --add <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile design-loop-bwrap /run/design-loop-ci/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+
+      - name: Verify the sandbox suite
+        if: matrix.suite != 'development'
+        env:
+          SUITE: ${{ matrix.suite }}
+        shell: bash
+        run: |
+          mkdir -p test-results/phase1
+          # Only the service manager provisions the subtree. All repository
+          # code in the service runs as the unprivileged checkout owner.
+          sudo systemd-run --wait --pipe --collect --quiet \
+            --uid="$(id -u)" --gid="$(id -g)" \
+            --property=Delegate="cpu memory pids" \
+            --property=NoNewPrivileges=yes \
+            --property=RuntimeMaxSec=2850 \
+            --working-directory="$GITHUB_WORKSPACE" \
+            --setenv="HOME=$HOME" --setenv="PATH=/run/design-loop-ci:$PATH" \
+            /bin/bash scripts/verify-sandbox.sh "$SUITE" 2>&1 | tee test-results/phase1/run.log
+
+      - name: Transfer only the verified pre-study checkpoint
+        if: matrix.suite == 'core' && inputs.operation == 'fireworks-session'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: penny-release
+          path: test-results/penny-release/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Report sandbox policy denials
+        if: failure() && matrix.suite != 'development'
+        run: |
+          sudo journalctl -k -b --no-pager --grep='apparmor="DENIED".*(bwrap|userns)' -n 20
+
+      - name: Upload capability report and test diagnostics
+        if: always() && matrix.suite != 'development'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: workspace-isolation-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: test-results/phase1/
+          retention-days: 7
+          if-no-files-found: warn
+
+  # Keep a single required check for the entire matrix. Reduced tiers never
+  # certify a commit and a failure in any mode blocks the participant.
+  verify:
+    needs: checks
+    if: >-
+      !cancelled() && needs.checks.result != 'skipped' &&
+      (github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
+       inputs.operation == 'fireworks-session')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Require all sandbox suites to pass
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+        run: test "$CHECKS_RESULT" = success
+
+  participant:
+    needs: [authenticate, verify]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'davidbauernet/design-loop' &&
+      github.ref == 'refs/heads/phase7-inference' &&
+      inputs.operation == 'fireworks-session' && inputs.approval == 'BILL ONE SESSION'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: fireworks-inference
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the dedicated deployment branch policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fireworks-environment.sh
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked controller and browser dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+          .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+          npm ci --ignore-scripts --prefix browser
+          browser/node_modules/.bin/playwright install chromium
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: penny-release
+          path: test-results/penny-release
+      - name: Verify current rates and run one supervised participant
+        env:
+          DESIGN_LOOP_MODEL: ${{ inputs.model }}
+          DESIGN_LOOP_INPUT_USD_PER_MILLION: ${{ inputs.input_rate }}
+          DESIGN_LOOP_OUTPUT_USD_PER_MILLION: ${{ inputs.output_rate }}
+          DESIGN_LOOP_CAP_USD: ${{ inputs.cap_usd }}
+          APPROVE_INFERENCE: ${{ inputs.approval }}
+        run: .venv/bin/python -I scripts/phase45.py --billable-session
+      - name: Preserve the private ledger and participant evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: participant-evidence
+          path: test-results/participant/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
