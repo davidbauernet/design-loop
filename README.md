@@ -268,7 +268,7 @@ bash scripts/verify-development.sh
 
 ### Selecting a sandbox runner
 
-GitHub-hosted Ubuntu 24.04 is the default. The repository owner can select `runner=runson` on `main` or `phase-7c-runson-flex` for smoke, development, integration or full sandbox checks. Select `runner=github` for a fresh hosted fallback. Fireworks authentication, paid verification and offline replay always stay on GitHub-hosted runners.
+GitHub-hosted Ubuntu 24.04 is the default. The repository owner can select `runner=runson` on `main` or `phase-7c-runson-flex` for smoke, development, integration or full sandbox checks. A GitHub-hosted job checks the exact branch name, including case, before provisioning Flex for a manual dispatch. Select `runner=github` for a fresh hosted fallback. Fireworks authentication, paid verification and offline replay always stay on GitHub-hosted runners.
 
 Each Flex job requests a new Ubuntu 24.04 x64 VM in Ohio with 2 vCPUs, 8 GiB RAM and a 40 GiB gp3 root disk. The account's Free plan permits on-demand `m7i-flex.large`. Recheck eligibility before changing families or enabling Spot. Keep SSH and warm pools disabled and the 60-minute instance limit in place.
 
@@ -294,7 +294,7 @@ Full verification schedules five independent jobs. The `core` job runs integrati
 
 Each sandbox runner installs a root-owned copy of Bubblewrap at `/usr/lib/design-loop-ci/bwrap` and loads an AppArmor profile that permits namespace creation for that copy. The host-wide restriction stays in place. A temporary systemd service delegates CPU, memory and process controllers to the unprivileged checkout owner with privilege escalation disabled. The [verification script](scripts/verify-sandbox.sh) checks the launcher path, owner and permissions, then probes isolation before running a project. In a provisioned service, invoking the script without arguments preserves the full serial run.
 
-Before Chromium starts, the service checks that its live systemd policy denies both cloud metadata addresses and a loopback test address. It must reach a listener on `127.0.0.1` and fail to reach one on `127.0.0.2`. This tests enforcement without querying the metadata service. The preflight then checks the running Chromium version against the locked Playwright package and runs its cached FFmpeg executable.
+Before Chromium starts, the service checks that its live systemd policy denies both cloud metadata addresses and a loopback test address. It checks every parent slice up to `-.slice` for allow rules that override those denials. It must reach a listener on `127.0.0.1` and fail to reach one on `127.0.0.2`. This tests enforcement without querying the metadata service. The preflight then checks the running Chromium version against the locked Playwright package and runs its cached FFmpeg executable.
 
 Inspect `workspace-isolation-<suite>-<attempt>-<fingerprint>` for the runner's capability report, service log and suite outputs. Only `core` prepares the pre-study checkpoint and only an approved participant dispatch uploads it. The offline jobs have no Fireworks identity. See [Phase 7](PHASE7.md) for evidence retention and replay.
 

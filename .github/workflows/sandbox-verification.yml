@@ -64,17 +64,37 @@ permissions:
   contents: read
 
 jobs:
+  # Actions compares strings without regard to case. Check the exact ref on
+  # a hosted runner before any manual dispatch can request a Flex instance.
+  flex_ref:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.runner == 'runson' &&
+      contains(fromJSON('["smoke","development","integration","sandbox"]'), inputs.operation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require an approved Flex branch
+        shell: bash
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/phase-7c-runson-flex) ;;
+            *) echo "Flex requires main or phase-7c-runson-flex (case-sensitive)." >&2; exit 1 ;;
+          esac
+
   # Flex accepts labels supplied by workflow authors. Enforce fork approval
   # outside this file too. The shared selector keeps reuse and checks on
   # matching images and leaves all Fireworks paths on GitHub-hosted runners.
   smoke:
-    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'smoke'
+    needs: flex_ref
+    if: >-
+      !cancelled() && needs.flex_ref.result != 'failure' &&
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'smoke'
     runs-on: &sandbox-runner >-
       ${{ github.repository == 'davidbauernet/design-loop' &&
           github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
           ((github.event_name == 'workflow_dispatch' && inputs.runner == 'runson' &&
-            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/phase-7c-runson-flex') &&
-            contains(fromJSON('["smoke","development","integration","sandbox"]'), inputs.operation)) ||
+            needs.flex_ref.result == 'success') ||
            (vars.SANDBOX_RUNNER == 'runson' &&
             (github.event_name == 'push' ||
              (github.event_name == 'pull_request' &&
@@ -232,8 +252,9 @@ jobs:
         run: python3 -I src/design_loop/adapters/fireworks_auth.py
 
   reuse:
+    needs: flex_ref
     if: >-
-      github.run_attempt == '1' &&
+      !cancelled() && github.run_attempt == '1' &&
       (github.event_name == 'push' ||
        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: *sandbox-runner
@@ -258,9 +279,9 @@ jobs:
         run: python3 -I scripts/verification_reuse.py
 
   checks:
-    needs: reuse
+    needs: [flex_ref, reuse]
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.flex_ref.result != 'failure' &&
       (github.event_name != 'workflow_dispatch' &&
         (github.run_attempt != '1' || needs.reuse.result != 'success' || !needs.reuse.outputs.source) ||
        inputs.operation == 'development' || inputs.operation == 'integration' ||
@@ -384,9 +405,9 @@ jobs:
   # Keep a single required check for the entire matrix. Reduced tiers never
   # certify a commit and a failure in any mode blocks the participant.
   verify:
-    needs: [reuse, checks]
+    needs: [flex_ref, reuse, checks]
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.flex_ref.result != 'failure' &&
       (github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
        (inputs.operation == 'fireworks-session' && needs.checks.result != 'skipped'))
     runs-on: *sandbox-runner

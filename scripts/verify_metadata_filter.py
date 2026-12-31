@@ -21,22 +21,44 @@ def reachable(address):
         return True
 
 
-def verify(unit):
+def read_policy(unit):
     output = subprocess.check_output(
         [
             "systemctl",
             "show",
             "--all",
-            "--property=IPAddressDeny,IPAddressAllow",
+            "--property=IPAddressDeny,IPAddressAllow,Slice",
+            "--",  # The root slice is named -.slice.
             unit,
         ],
         text=True,
         timeout=5,
     )
-    policy = dict(line.split("=", 1) for line in output.splitlines())
+    return dict(line.split("=", 1) for line in output.splitlines())
+
+
+def verify(unit):
+    policy = read_policy(unit)
     denied = {ip_network(item) for item in policy["IPAddressDeny"].split()}
     if not REQUIRED <= denied or policy["IPAddressAllow"].strip():
         raise RuntimeError("Unexpected service metadata policy")
+
+    # systemd combines the service and ancestor lists. An allow at any level
+    # takes priority over a deny, even if the loopback canary is still blocked.
+    parent = policy["Slice"]
+    seen = set()
+    while True:
+        if not parent.endswith(".slice") or parent in seen:
+            raise RuntimeError("Incomplete systemd slice hierarchy")
+        seen.add(parent)
+        inherited = read_policy(parent)
+        for item in inherited["IPAddressAllow"].split():
+            network = ip_network(item)
+            if any(network.overlaps(host) for host in REQUIRED):
+                raise RuntimeError(f"{parent} allows protected traffic via {network}")
+        if parent == "-.slice":
+            break
+        parent = inherited["Slice"]
 
     # systemd can accept IPAddressDeny without attaching an eBPF program.
     # Require a working control and denial of a live listener by the same rule.
