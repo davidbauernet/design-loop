@@ -158,3 +158,38 @@ def test_restore_rejects_corrupt_repository_inventory(
     with pytest.raises(IntegrityError, match=error):
         Ledger.restore(backup, target)
     assert not target.exists()
+
+
+def test_split_backup_pins_shared_files_and_rejects_conflicting_sources(
+    checkpoint, tmp_path
+):
+    project, _ = checkpoint
+    (project / "runs").mkdir(exist_ok=True)
+    shared = "runs/shared.txt"
+    changed = "runs/changed.txt"
+    (project / shared).write_text("same")
+    (project / changed).write_text("before")
+    with Ledger(project) as ledger:
+        base = ledger.backup(tmp_path / "release")
+        (project / changed).write_text("after")
+        delta = ledger.backup(tmp_path / "session", base=base)
+        other = ledger.backup(tmp_path / "other")
+    assert not (delta / shared).exists()
+    assert (delta / changed).read_text() == "after"
+    with Ledger.restore(delta, tmp_path / "ok", base=base) as restored:
+        assert (restored.root / shared).read_text() == "same"
+        assert (restored.root / changed).read_text() == "after"
+
+    target = tmp_path / "invalid"
+    for invalid in (None, other, delta):
+        with pytest.raises(IntegrityError):
+            Ledger.restore(delta, target, base=invalid)
+        assert not target.exists()
+    (delta / shared).write_text("same")
+    with pytest.raises(IntegrityError):
+        Ledger.restore(delta, target, base=base)
+    (delta / shared).unlink()
+    (base / shared).write_text("altered")
+    with pytest.raises(IntegrityError):
+        Ledger.restore(delta, target, base=base)
+    assert not target.exists()

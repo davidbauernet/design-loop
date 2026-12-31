@@ -176,3 +176,62 @@ def test_replay_is_manual_read_only_and_separate_from_inference(tmp_path):
     for name, job in jobs.items():
         if name != "replay":
             assert "inputs.operation == 'replay'" not in job["if"]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_replay_fetches_only_the_required_same_run_archives(tmp_path, version):
+    from hashlib import sha256
+    from zipfile import ZipFile
+
+    if not all(shutil.which(tool) for tool in ("jq", "unzip", "sha256sum")):
+        pytest.skip("needs the runner's archive tools")
+    jobs = yaml.safe_load(
+        (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
+    )["jobs"]
+    fetch, verify = jobs["replay"]["steps"][-2:]
+    retained = {
+        s["with"]["name"]: s["with"]["retention-days"]
+        for job in ("verify", "participant")
+        for s in jobs[job]["steps"]
+        if "retention-days" in s.get("with", {})
+    }
+    assert retained["penny-release"] == retained["participant-evidence"] == 7
+    for number, name in enumerate(("participant-evidence", "penny-release"), 1):
+        path = tmp_path / f"{number}.zip"
+        with ZipFile(path, "w") as archive:
+            archive.writestr(
+                "artifact-index.json",
+                json.dumps({"schema_version": version if number == 1 else 1}),
+            )
+        data = {
+            "name": name,
+            "expired": False,
+            "id": number,
+            "digest": "sha256:" + sha256(path.read_bytes()).hexdigest(),
+        }
+        (tmp_path / f"{name}.json").write_text(
+            json.dumps({"total_count": 1, "artifacts": [data]})
+        )
+    stub = r"""
+    export GITHUB_REPOSITORY=owner/repo GITHUB_REF_NAME=phase7-inference SOURCE_RUN=123
+    gh() {
+      case "$2" in
+        repos/owner/repo/actions/runs/123)
+          echo '{"head_repository":{"full_name":"owner/repo"},"head_branch":"phase7-inference","event":"workflow_dispatch","path":".github/workflows/sandbox-verification.yml","status":"completed"}' ;;
+        repos/owner/repo/actions/runs/123/artifacts\?name=*) cat "${2##*=}.json" ;;
+        repos/owner/repo/actions/artifacts/1/zip) cat 1.zip ;;
+        repos/owner/repo/actions/artifacts/2/zip) cat 2.zip ;;
+        *) return 1 ;;
+      esac
+    }
+    """
+    subprocess.run(["bash", "-c", stub + fetch["run"]], cwd=tmp_path, check=True)
+    assert (tmp_path / "release.zip").exists() == (version == 2)
+    if version == 2:
+        extract = verify["run"].split("<<'PY'\n")[1].split("\nPY\n")[0]
+        subprocess.run([sys.executable, "-I", "-c", extract], cwd=tmp_path, check=True)
+        assert (tmp_path / "penny-release/artifact-index.json").is_file()
+    # Reject altered downloads, including the separate build when it is required.
+    (tmp_path / f"{version}.zip").write_bytes(b"corrupt")
+    with pytest.raises(subprocess.CalledProcessError):
+        subprocess.run(["bash", "-c", stub + fetch["run"]], cwd=tmp_path, check=True)

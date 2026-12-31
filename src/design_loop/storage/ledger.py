@@ -668,12 +668,20 @@ class Ledger:
         )
         return spent, reserved
 
-    def backup(self, destination: str | Path) -> Path:
-        return self.artifacts.backup(destination)
+    def backup(
+        self, destination: str | Path, *, base: str | Path | None = None
+    ) -> Path:
+        return self.artifacts.backup(destination, base=base)
 
     @classmethod
-    def restore(cls, backup_directory: str | Path, destination: str | Path) -> Ledger:
-        return cls(ArtifactStore.restore(backup_directory, destination))
+    def restore(
+        cls,
+        backup_directory: str | Path,
+        destination: str | Path,
+        *,
+        base: str | Path | None = None,
+    ) -> Ledger:
+        return cls(ArtifactStore.restore(backup_directory, destination, base=base))
 
     def queue_job(
         self,

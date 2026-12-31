@@ -712,3 +712,61 @@ def test_interrupted_and_invalid_workers_are_journaled_before_retry(
             ).is_file()
             assert pilot.collect(ctl, iteration, folder, [assignment], 2) == evidence
             assert attempt_numbers == [1, 2, 3]
+
+
+def test_trace_policy_binds_summaries_and_requires_failed_group_recordings(
+    tmp_path, inputs, monkeypatch
+):
+    from design_loop import workspace_qa
+
+    cfg = inputs[2]
+    checks = _checks(evaluation.REQUIRED_GATE_KEYS)
+    gates = models.FidelityReport(
+        build_ref="build-1", snapshot="design-1", checks=checks, open_blockers=[]
+    )
+    accessibility = _checks(evaluation.ACCESSIBILITY_KEYS)
+    _qa(tmp_path, 1, gates, accessibility, cfg)
+    folder = tmp_path / "qa"
+    result = json.loads((folder / "result.json").read_text())
+    binding = result["binding"]
+    binding.update(design_ref="design-1", settings={})
+    result["environment"] = {"chromium": "fixture"}
+    behavior = [{"trace": f"behavior-{device}/trace.zip"} for device in cfg.devices]
+    _save(folder / "functionality.json", behavior)
+    for context in (
+        "desktop",
+        "mobile",
+        "behavior-desktop",
+        "behavior-mobile",
+        "isolation-a",
+        "isolation-b",
+    ):
+        path = folder / context / "trace.zip"
+        path.parent.mkdir(exist_ok=True)
+        with ZipFile(path, "w") as trace:
+            trace.writestr("trace.trace", '{"type":"before","params":"private"}\n')
+
+    monkeypatch.setattr(workspace_qa.build, "worker", lambda *a, **kw: result)
+    workspace_qa.measure(tmp_path, folder, binding, [], {})
+    assert not list(folder.rglob("trace.zip"))
+    for row in json.loads((folder / "functionality.json").read_text()):
+        summary = (folder / row["trace"]).read_text()
+        assert json.loads(summary)["actions"] == 1 and "private" not in summary
+
+    def audit():
+        return research.qa_evidence(folder, gates, accessibility, cfg.devices)
+
+    assert len([name for name in audit() if name.endswith("trace-summary.json")]) == 6
+    path = folder / "isolation-b/trace-summary.json"
+    saved = path.read_text()
+    path.write_text(saved.replace("qa-1", "qa-2"))
+    with pytest.raises(ValueError, match="another recording"):
+        audit()
+    path.write_text(saved)
+    index = next(i for i, item in enumerate(gates.checks) if item.key == "geometry")
+    gates.checks[index] = gates.checks[index].model_copy(update={"result": "fail"})
+    with pytest.raises(ValueError, match="trace.zip"):
+        audit()
+    for device in cfg.devices:
+        _trace(folder / device / "trace.zip")
+    assert len([name for name in audit() if name.endswith("/trace.zip")]) == 2

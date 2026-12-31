@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import contracts, research
+from . import contracts, qa_traces, research
 from .adapters import build
 from .evaluation import REQUIRED_GATE_KEYS
 from .storage import IntegrityError, json_data
@@ -43,7 +43,28 @@ def measure(
         design_nodes=nodes,
         **binding["settings"],
     )
+    # Complete the full browser run (including the recording smoke test) before
+    # selecting what gets sealed. Never prune an already committed archive.
+    report = verdict(raw, binding)
+    replacements = {}
+    for context, filename in qa_traces.recordings(report.checks, DEVICES):
+        name = f"{context}/trace.zip"
+        path = research._evidence_file(output, name)
+        if filename != "trace.zip":
+            summary = qa_traces.summarize(path, binding["qa_session"])
+            path.with_name(filename).write_text(summary.model_dump_json())
+            replacements[name] = f"{context}/{filename}"
+    for check in raw["checks"]:
+        check["evidence"] = [replacements.get(name, name) for name in check["evidence"]]
+    functionality = output / "functionality.json"
+    behavior = json.loads(functionality.read_text())
+    for row in behavior:
+        row["trace"] = replacements.get(row["trace"], row["trace"])
+    functionality.write_text(json_data(behavior))
+    raw["qa_trace_policy"] = qa_traces.POLICY
     (output / "result.json").write_text(json_data(raw))
+    for name in replacements:
+        (output / name).unlink()
     return raw
 
 

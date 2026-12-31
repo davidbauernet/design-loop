@@ -16,6 +16,7 @@ from zipfile import is_zipfile
 
 from pydantic import Field
 
+from . import qa_traces
 from .config import BriefInput, RunConfig, StudyInput
 from .evaluation import (
     ACCESSIBILITY_KEYS,
@@ -1079,8 +1080,27 @@ def qa_evidence(
             raise ValueError(f"QA {key} check omits its required measurements")
     for check in [*gates.checks, *checks]:
         names.update(check.evidence)
-    names.update(f"behavior-{device}/trace.zip" for device in devices)
-    names.update({"isolation-a/trace.zip", "isolation-a/video.webm"})
+    result = _artifact_json(_evidence_file(directory, "result.json"))
+    names.add("isolation-a/video.webm")
+    if "qa_trace_policy" not in result:
+        # Existing receipts name the original recordings and must still verify.
+        names.update(f"behavior-{device}/trace.zip" for device in devices)
+        names.add("isolation-a/trace.zip")
+    else:
+        if result["qa_trace_policy"] != qa_traces.POLICY:
+            raise ValueError("unknown QA trace policy")
+        for context, filename in qa_traces.recordings(gates.checks, devices):
+            name = f"{context}/{filename}"
+            names.add(name)
+            if filename != "trace.zip":
+                summary = qa_traces.Summary.model_validate(
+                    _artifact_json(_evidence_file(directory, name))
+                )
+                if (
+                    summary.context != context
+                    or summary.qa_session != result["binding"]["qa_session"]
+                ):
+                    raise ValueError("QA trace summary belongs to another recording")
     if by_key["readiness"].result == "pass":
         names.add("isolation-b/isolated.png")
     for name in QA_MEASUREMENTS.values():

@@ -2,6 +2,7 @@
 
 import json
 import os
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -281,8 +282,19 @@ def test_fireworks_transport_to_restored_evidence(monkeypatch, tmp_path, capsys)
     archived = script["EVIDENCE"]
     assert bearer.encode() not in (archived / "ledger.sqlite").read_bytes()
     restored = tmp_path / "restored"
-    with Ledger.restore(archived, restored / "participant"):
-        pass
+    index = json.loads((archived / "artifact-index.json").read_text())
+    assert index["schema_version"] == 2
+    assert (
+        index["base_index_sha256"]
+        == sha256((backup / "artifact-index.json").read_bytes()).hexdigest()
+    )
+    traces = list(archived.rglob("trace.zip"))
+    assert len(traces) == 1 and "sessions" in traces[0].parts
+    assert not any(
+        "candidates" in path.parts for path in archived.rglob("*") if path.is_file()
+    )
+    with Ledger.restore(archived, restored / "participant", base=backup) as ledger:
+        standalone = ledger.backup(tmp_path / "standalone")
     monkeypatch.setenv("DESIGN_LOOP_PROJECTS", str(restored))
     result, code = cli.dispatch(
         cli.parser().parse_args(["verify", summary["run_id"], "--json"])
@@ -311,13 +323,14 @@ def test_fireworks_transport_to_restored_evidence(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(
         fireworks_auth, "authenticate", lambda: pytest.fail("live auth")
     )
-    replay = script["replay"](archived)
+    replay = script["replay"](archived, base=backup)
+    assert script["replay"](standalone) == replay
     assert replay["verified"] and replay["artifacts"] == result["artifacts"]
     assert replay["participant"] == summary and not replay["scored_study"]
     with (archived / "ledger.sqlite").open("ab") as stream:
         stream.write(b"corrupt")
     with pytest.raises(IntegrityError):
-        script["replay"](archived)
+        script["replay"](archived, base=backup)
 
 
 @pytest.fixture
