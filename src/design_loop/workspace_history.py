@@ -600,8 +600,15 @@ def retest(c, report):
     if "metric" in revision:
         baseline = evaluation.Metric.model_validate(revision["baseline"]).exact_score
         score = observed.exact_score
+        parent = c.read("study_report", revision["parent"])["scores"]["overall"]
         accepted = None
-        if comparable and report.scores.overall.coverage_complete and score is not None:
+        if (
+            comparable
+            and parent["coverage_complete"]
+            and report.scores.overall.coverage_complete
+            and baseline is not None
+            and score is not None
+        ):
             accepted = score > baseline or score == baseline == 100
             if revision["metric"] in ("comprehension", "completion"):
                 targets = c.study.rubric.thresholds or c.config.targets

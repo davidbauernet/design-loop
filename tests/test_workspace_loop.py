@@ -14,6 +14,7 @@ from design_loop import (
     release,
     workspace_history,
     workspace_panel,
+    workspace_study,
 )
 from design_loop.adapters import agents, participant, workspace_session
 from design_loop.storage import ConflictError, IntegrityError, Ledger, new_id
@@ -40,7 +41,12 @@ def test_comprehension_retest_requires_locked_target(
         "findings": [finding],
         "study_report": {
             "build_ref": "parent-build",
-            "scores": {"overall": {"metrics": {"comprehension": baseline}}},
+            "scores": {
+                "overall": {
+                    "coverage_complete": True,
+                    "metrics": {"comprehension": baseline},
+                }
+            },
         },
     }
     c = SimpleNamespace(
@@ -79,6 +85,34 @@ def test_comprehension_retest_requires_locked_target(
         else [],
     )
     assert workspace_history.retest(c, report)["accepted"] is expected
+
+
+def test_partial_baseline_cannot_pass_a_retest():
+    docs = {
+        "revision": {
+            "parent": "parent",
+            "metric": "trust",
+            "baseline": evaluation._metric(1, 4).model_dump(),
+            "disposition": {"finding_ref": "promotion.continuation"},
+        },
+        "study_report": {"scores": {"overall": {"coverage_complete": False}}},
+        "findings": [{"id": "promotion.continuation", "affected": 1, "eligible": 1}],
+    }
+    c = SimpleNamespace(iid="child", read=lambda kind, iid: docs[kind])
+    report = SimpleNamespace(
+        build_ref="child-build",
+        comparisons={"parent": SimpleNamespace(comparable=True)},
+        scores=SimpleNamespace(
+            overall=SimpleNamespace(
+                metrics={"trust": evaluation._metric(32, 32)},
+                coverage_complete=True,
+            )
+        ),
+        findings=[],
+    )
+    result = workspace_history.retest(c, report)
+    assert result["comparable"] and result["observed"]["score"] == 100
+    assert result["accepted"] is None
 
 
 class Offline:
@@ -299,6 +333,83 @@ def test_stop_during_panel(checkpoint, monkeypatch, signal):
     assert command("verify", rid)["verified"]
 
 
+@pytest.mark.parametrize("feedback", [False, True])
+def test_cancel_during_board_publication(tmp_path, checkpoint, monkeypatch, feedback):
+    rid, root, provider, _ = checkpoint
+    # One complete attempt leaves too little budget for the second.
+    collected = panel(command("status", rid), cap="0.010312")
+    assert collected["semantic_review"]["pending"] == 1
+    if feedback:
+        reviewed = grade(collected, tmp_path)
+        original = reviewed["research"]["index"]
+        assert (root / original).is_file()
+        comments = tmp_path / "Penny.comments.json"
+        comments.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "threads": [
+                        {
+                            "id": "t1",
+                            "frame": "overview-mobile",
+                            "x": 278,
+                            "y": 204,
+                            "resolved": False,
+                            "createdAt": 1,
+                            "messages": [
+                                {
+                                    "id": "m1",
+                                    "author": {"kind": "user", "name": "Reviewer"},
+                                    "at": 1,
+                                    "text": "Explain the sections.",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+
+    class Crash(BaseException):
+        pass
+
+    def crash(_):
+        raise Crash
+
+    with monkeypatch.context() as patch, pytest.raises(Crash):
+        patch.setattr(workspace_study, "publish", crash)
+        if feedback:
+            change(
+                reviewed,
+                "feedback",
+                "--target",
+                reviewed["research"]["review_id"],
+                "--file",
+                comments,
+            )
+        else:
+            grade(collected, tmp_path)
+    interrupted = command("status", rid)
+    assert interrupted["phase"] == "AWAITING_REVIEW"
+    assert interrupted["research"]["index"] is None
+    assert "review" not in interrupted["next_actions"]
+    cancelled = change(interrupted, "cancel", "--reason", "Close without a board")
+    assert cancelled["status"] == "CANCELLED"
+    checked = command("verify", rid)
+    assert checked["verified"] and checked["research"]["counted"] == 1
+    report = command("report", rid, "--open-index-path")
+    assert report["research"] == checked["research"]
+    assert report["research"]["index"] is None and not report["scored_study"]
+    html = Path(report["pilot"]["path"]).read_text()
+    if feedback:
+        assert original not in html
+    assert provider.impressions == 1
+    with Ledger(root) as ledger, ledger.transaction() as db:
+        db.execute("UPDATE charges SET actual=actual+1")
+    with pytest.raises(IntegrityError):
+        command("verify", rid)
+
+
 @pytest.mark.parametrize("queued", [False, True])
 def test_offline_stop_after_crash(checkpoint, monkeypatch, queued):
     rid, _, provider, _ = checkpoint
@@ -448,3 +559,25 @@ def test_penny_model_loop(tmp_path, monkeypatch, checkpoint, earlier):
         closed = review(incomplete, "finish")
         assert closed["status"] == "FINISHED"
         assert command("verify", rid)["selection"]["outcome"] == "incomplete"
+
+    # The same offline controller must also withhold success for complete
+    # validation evidence that falls below a required threshold.
+    _below_target(tmp_path / "selected", tmp_path, monkeypatch, provider)
+
+
+def _below_target(backup, tmp_path, monkeypatch, provider):
+    failed = tmp_path / "below-target"
+    monkeypatch.setenv("DESIGN_LOOP_PROJECTS", str(failed))
+    with Ledger.restore(backup, failed / "penny") as ledger:
+        (rid,) = ledger.conn.execute("SELECT id FROM runs").fetchone()
+        provider.abandon = provider.impressions + 1
+        missed = grade(panel(command("status", rid)), tmp_path)
+        assert missed["phase"] == "AWAITING_REVIEW"
+        assert missed["validation"]["outcome"] == "review required"
+        assert missed["validation"]["coverage_complete"]
+        assert missed["validation"]["metrics"]["completion"] == 87.5
+        with pytest.raises(ConflictError):
+            review(missed, "continue", "--change", "labels", "--metric", "trust")
+        closed = review(missed, "finish")
+        assert closed["status"] == "FINISHED"
+        assert command("verify", rid)["selection"]["outcome"] == "review required"

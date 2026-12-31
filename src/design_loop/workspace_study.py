@@ -343,7 +343,18 @@ def audit(c):
     ) or findings != c.read("findings", c.iid):
         raise IntegrityError("stored synthesis differs from the browser evidence")
     board = c.read("board", c.iid)
-    if not board_current(c) or (
+    # Synthesis and feedback are committed before their HTML board. A crash
+    # in that interval followed by cancellation leaves no board to republish.
+    # Never promote an older board or relax the evidence checks above.
+    if not board_current(c) and not (
+        modeled(c)
+        and c.run["phase"] == "AWAITING_REVIEW"
+        and c.run["status"] == "CANCELLED"
+        and c.iteration["state"] == "quarantined"
+        and c.read("decision", c.iid) is None
+    ):
+        raise IntegrityError("stale review board")
+    if board is not None and (
         board["report_ref"] != c.doc("study_report")["id"]
         or board["findings_ref"] != c.doc("findings")["id"]
         or board["build_ref"] != tested["commit"]

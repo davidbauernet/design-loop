@@ -164,12 +164,15 @@ def dispatch(args, ledger, pid):
         elif checked and not workspace_study.board_current(run):
             if args.finding or args.threads:
                 raise ConflictError("no reviewed findings are available for this panel")
+            research = checked.get("research")
             report = {
                 "status": run.run["status"],
                 "phase": run.run["phase"],
                 "panel": checked.get("panel"),
                 "semantic_review": checked.get("semantic_review"),
-                "scored_study": False,
+                "research": research,
+                "scored_study": research is not None
+                and research["aggregate"] is not None,
             }
         else:
             report = workspace_feedback.show(run, args.finding, args.threads)
