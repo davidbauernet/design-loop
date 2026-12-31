@@ -41,17 +41,28 @@ cat "$base/cgroup.subtree_control"
 export DESIGN_LOOP_BUILD_CGROUP="$base"
 export DESIGN_LOOP_AUTHORING_E2E=1
 
+# Exercise the service's own network policy outside the Bubblewrap namespace.
+python3 -I scripts/verify_metadata_filter.py "${relative##*/}"
+
 # The service has a clean environment. Confirm it sees the same Playwright
 # cache as the installer and cannot silently certify a system browser.
 export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
 node --input-type=module <<'JS'
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { lstatSync } from "node:fs";
+import { chromiumVersion, linuxEncoder } from "./browser/engine.mjs";
 import { launchBrowser } from "./browser/runtime.mjs";
 const { browser, environment } = await launchBrowser();
 await browser.close();
 assert.equal(environment.pinned, true, "Expected the locked Playwright Chromium");
+assert.ok(chromiumVersion, "Missing Playwright Chromium version");
+assert.equal(environment.chromium, chromiumVersion, "Unexpected Chromium version");
 assert.equal(environment.video_encoder, "playwright");
-console.log("Playwright Chromium:", environment.chromium);
+assert.ok(lstatSync(linuxEncoder).isFile(), "Expected the cached Playwright encoder");
+const encoder = execFileSync(linuxEncoder, ["-version"], { encoding: "utf8", timeout: 5000 });
+assert.match(encoder, /^ffmpeg version /);
+console.log("Playwright Chromium:", environment.chromium, "encoder:", encoder.split("\n")[0]);
 JS
 
 out=test-results/phase1

@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/sandbox-verification.yml
       - scripts/verify-sandbox.sh
+      - scripts/verify_metadata_filter.py
       - scripts/verify-development.sh
       - scripts/verification_reuse.py
       - scripts/phase3.py
@@ -345,10 +346,11 @@ jobs:
           # code in the service runs as the unprivileged checkout owner.
           # Also deny the host metadata endpoints to the whole service,
           # including Chromium and the controller outside Bubblewrap.
+          # The third address is a loopback canary for the same filter.
           sudo systemd-run --wait --pipe --collect --quiet \
             --uid="$(id -u)" --gid="$(id -g)" \
             --property=Delegate="cpu memory pids" \
-            --property=IPAddressDeny="169.254.169.254/32 fd00:ec2::254/128" \
+            --property=IPAddressDeny="169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32" \
             --property=NoNewPrivileges=yes \
             --property=RuntimeMaxSec=2850 \
             --working-directory="$GITHUB_WORKSPACE" \

@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from design_loop.adapters import fireworks_auth as auth
+from scripts import verify_metadata_filter as metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "phase7-inference"
@@ -228,7 +229,57 @@ sudo() {
     assert "stat -c '%u:%g:%a'" in script
     assert '--setenv="PATH=$PATH"' in service
     assert "--property=NoNewPrivileges=yes" in service
-    assert '--property=IPAddressDeny="169.254.169.254/32 fd00:ec2::254/128"' in service
+    assert (
+        '--property=IPAddressDeny="169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32"'
+        in service
+    )
+    probe = 'python3 -I scripts/verify_metadata_filter.py "${relative##*/}"'
+    assert script.index(probe) < script.index("await launchBrowser()")
+
+
+@pytest.mark.parametrize(
+    "deny,allow,control,canary,passes",
+    [
+        ("169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32", "", True, False, True),
+        ("169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32", "", True, True, False),
+        ("169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32", "", False, False, False),
+        (
+            "169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32",
+            "0.0.0.0/0",
+            True,
+            False,
+            False,
+        ),
+        ("169.254.169.254/32 127.0.0.2/32", "", True, False, False),
+        ("fd00:ec2::254/128 127.0.0.2/32", "", True, False, False),
+        ("169.254.169.254/32 fd00:ec2::254/128", "", True, False, False),
+    ],
+)
+def test_service_requires_active_metadata_filter(
+    monkeypatch, deny, allow, control, canary, passes
+):
+    def show(command, **kwargs):
+        assert command[-1] == "run-test.service"
+        return f"IPAddressAllow={allow}\nIPAddressDeny={deny}\n"
+
+    monkeypatch.setattr(metadata.subprocess, "check_output", show)
+    monkeypatch.setattr(
+        metadata, "reachable", {"127.0.0.1": control, "127.0.0.2": canary}.__getitem__
+    )
+    if passes:
+        metadata.verify("run-test.service")
+    else:
+        with pytest.raises(RuntimeError):
+            metadata.verify("run-test.service")
+
+
+def test_service_canary_rejects_connection_errors(monkeypatch):
+    def refused(*args):
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(metadata.socket.socket, "connect", refused)
+    with pytest.raises(ConnectionRefusedError):
+        metadata.reachable(metadata.CANARY)
 
 
 def test_replay_is_manual_read_only_and_separate_from_inference(tmp_path):

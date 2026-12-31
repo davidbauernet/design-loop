@@ -13,6 +13,8 @@ const cache = configuredCache === "0"
   ? join(packagePath, ".local-browsers")
   : configuredCache || join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "ms-playwright");
 const pinnedInstalled = existsSync(join(cache, "chromium-" + chromium.revision));
+export const chromiumVersion = chromium.browserVersion;
+export const linuxEncoder = join(cache, "ffmpeg-" + ffmpeg.revision, "ffmpeg-linux");
 const systemChromium = "/usr/bin/chromium";
 const systemEncoder = "/usr/bin/ffmpeg";
 const systemAvailable = process.platform === "linux" && existsSync(systemChromium) && existsSync(systemEncoder);
