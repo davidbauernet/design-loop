@@ -282,7 +282,9 @@ For costs, compare each job's RunsOn estimate with AWS billing. Include public I
 
 For automatic pushes and same-repository pull requests, the workflow checks the last 20 runs from the past 24 hours. A successful full sandbox run can cover an identical Git tree, even if a merge changed the commit ID. Pull requests use the proposed merge contents. All tracked files count, including the workflow, scripts, locks and documentation.
 
-The lookup requires the original five successful suites, the final gate and unexpired diagnostics matching the provider, Ubuntu image version, architecture and kernel. Flex also checks the AMI, local EC2 identity, actor, runner group, per-job labels and distinct instances. Missing identity forces fresh checks. A hit skips all five suites and links the original run in the workflow summary. Reuse never resets the 24-hour limit. A newer matching full failure, cancellation, missing evidence or lookup error requires fresh checks. Forks and reruns always take the fresh path.
+The lookup requires the original five successful suites, the final gate and unexpired diagnostics matching the provider, Ubuntu image version, architecture and kernel. Flex also checks the AMI, local EC2 identity, actor, runner group, per-job labels and distinct instances. Missing identity forces fresh checks. If a newer full run on the same tree has an ineligible actor, triggering actor or dispatch branch, Flex requires fresh checks even if that run succeeded.
+
+A hit skips all five suites and links the original run in the workflow summary. Reuse never resets the 24-hour limit. A newer matching full failure, cancellation, missing evidence or lookup error requires fresh checks. Forks and reruns always take the fresh path.
 
 To force a fresh full verification, choose **Actions → Sandbox verification → Run workflow** and leave `operation` set to `sandbox`. Manual checks and approved Fireworks sessions always run independently. Reuse grants no credentials and cannot produce a participant checkpoint.
 

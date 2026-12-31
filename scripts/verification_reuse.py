@@ -192,8 +192,8 @@ def lookup(tree, key, repository, current, now, provider, get=api):
             or run["run_attempt"] != 1
         ):
             return None
-        # Flex trust decides who can supply a success. It must never hide
-        # a newer same-tree failure, cancellation or incomplete run.
+        # An ineligible same-tree success cannot establish complete Flex
+        # evidence. Require fresh checks instead of falling back to an older run.
         if provider == "self-hosted" and (
             repository != "davidbauernet/design-loop"
             or run["actor"]["login"] != "davidbauernet"
@@ -203,7 +203,7 @@ def lookup(tree, key, repository, current, now, provider, get=api):
                 and run["head_branch"] not in ("main", "phase-7c-runson-flex")
             )
         ):
-            continue
+            return None
         records = get(f"actions/runs/{run_id}/jobs")["jobs"]
         jobs = {job["name"]: job for job in records}
         if len(jobs) != len(records):

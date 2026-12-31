@@ -324,7 +324,7 @@ def test_runson_requires_trusted_caller(runson_history, change):
     assert find(history, key=key, provider="self-hosted") is None
 
 
-@pytest.mark.parametrize("conclusion", ["failure", "cancelled"])
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "success"])
 @pytest.mark.parametrize(
     "change",
     [
@@ -333,12 +333,19 @@ def test_runson_requires_trusted_caller(runson_history, change):
         {"head_branch": "arbitrary"},
     ],
 )
-def test_newer_same_tree_failure_vetoes_flex_even_if_ineligible(
+def test_newer_ineligible_run_without_evidence_blocks_same_tree_flex_reuse(
     runson_history, change, conclusion
 ):
     history, key = runson_history
     newer = dict(runs(history)[0], id=9, conclusion=conclusion, **change)
     runs(history).insert(0, newer)
+    # A successful hosted dispatch can still be missing its diagnostics.
+    if conclusion == "success":
+        jobs = deepcopy(history["actions/runs/8/jobs"]["jobs"])
+        for job in jobs:
+            job.update(HOSTED, runner_name="GitHub Actions")
+        history["actions/runs/9/jobs"] = {"jobs": jobs}
+        history["actions/runs/9/artifacts"] = {"artifacts": []}
     assert find(history, key=key, provider="self-hosted") is None
     # An unrelated tree must not block the eligible success.
     newer.update(head_sha=TIP, display_title=f"Sandbox verification · sandbox · {TIP}")
