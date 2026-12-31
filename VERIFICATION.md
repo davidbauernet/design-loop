@@ -1,4 +1,6 @@
-# Design Loop audit follow-up
+# Historical audit of the file-based Penny pilot
+
+This record predates the Truecanvas workspace. The scores, test counts and environment observations below belong to the original scripted pilot. For current procedures see [sandbox verification](README.md#github-actions-verification), the [single-participant observation](PHASE7.md) and the [supervised panel runbook](PHASE8.md). This audit establishes no live panel result or unattended capability.
 
 **The Penny regression pilot passes offline. MASTER_PLAN.md §37 remains open for supervised live use.** The checkout contains a controller, a host bridge, a tool-free SDK participant driver and an isolated build adapter. The live connector, model account and isolated imported-build path still need external proof. The four offline modes ran with scripted responses.
 
@@ -45,6 +47,6 @@ The installed Paper connector advertises node duplication, file creation and exp
 
 Follow [the operator guide](README.md) for installation, commands and scoped host credentials. The verification runtime used Python 3.12.14, SQLite 3.53.1, Node 24.22.3, system Chromium 156.0.8078.79 and system video encoding. The fixture browser requires local IPC. The offline doctor passed coverage, geometry, visual comparison, runtime, functionality, accessibility and readiness. The automated accessibility checks cover the specified interactions and do not certify WCAG compliance.
 
-Run `DESIGN_LOOP_E2E=1 python -m pytest -q` and `npm --prefix browser test` for the regression suites. Use `design-loop verify RUN_ID` to compare the private files and recompute scores from the recorded attempt data. Expired media cannot be replayed. Run `design-loop doctor --live` to see outstanding preflight checks without sending prompts.
+Run `DESIGN_LOOP_E2E=1 python -m pytest -q` and `npm --prefix browser test` for the regression suites. Use `design-loop verify RUN_ID` to compare the private files and recompute scores from the recorded attempt data. Expired media cannot be replayed. Run `design-loop doctor --legacy-host` to see outstanding file-based preflight checks without sending prompts.
 
 For the remaining live proof, use an authorized disposable Paper source and destination. Demonstrate a whole-file copy with unchanged-parent readback and an interrupted receipt. Use manual duplication if the connector only supports node duplication. Run a supervised pilot against independently reviewed Paper exports with a configured model, verified pricing and a spending cap. Keep the host approvals and evidence separate from the regression fixture. Verify imported-source isolation on a delegated runner and provide an isolated browser before admitting imported bundles. The current Penny path retains JSX for review and builds the trusted implementation against approved renders. Unattended Paper operation remains disabled.

@@ -469,10 +469,40 @@ class Workspace(RunContext):
                 )
             return job_cli.run_fixture(packet, argv, workspace=inputs)
 
-    def drive(self):
+    def authorize_panel(self, data):
+        """A consumed request can only replay its saved CLI response, never bill again."""
+        from . import workspace_panel
+
+        if (
+            data["expected_revision"] != self.run["revision"]
+            or "panel" not in self.status()["next_actions"]
+            or self.db.execute(
+                "SELECT 1 FROM requests WHERE id=?", (data["request_id"],)
+            ).fetchone()
+            or self.db.execute(
+                "SELECT 1 FROM jobs WHERE run=? AND status='leased'", (self.rid,)
+            ).fetchone()
+        ):
+            raise ConflictError(
+                "panel requires a fresh approval at the current revision"
+            )
+        if workspace_study.modeled(self):
+            workspace_history.audit_archives(self)
+            workspace_history.verify_revision(self)
+        runtime = workspace_panel.authorize(self, data)
+        self.checkpoint(
+            workspace_panel.REASON,
+            lambda db, run: workspace_panel.begin(self, data, runtime),
+            request_id=data["request_id"],
+            expected=data["expected_revision"],
+            inputs=data,
+        )
+        return runtime
+
+    def drive(self, *, runtime=None):
         """Run until a durable decision point. Never manufacture an answer."""
         if self.run["status"] == "RUNNING" and (
-            self.pid in self.ledger.taken_over
+            (runtime is None and self.pid in self.ledger.taken_over)
             or self.db.execute(
                 "SELECT 1 FROM jobs WHERE run=? AND status='leased'", (self.rid,)
             ).fetchone()
@@ -492,6 +522,13 @@ class Workspace(RunContext):
             workspace_automation.require(self)
         while self.run["status"] == "RUNNING":
             phase = self.run["phase"]
+            if self.stop_requested() and workspace_study.modeled(self):
+                if not (self.status()["panel"] or {}).get("interrupted"):
+                    self.apply_control()
+                    break
+                # With an unfinished attempt only the offline collection path
+                # may run. It seals the journal before acknowledging the stop.
+                runtime = None
             if self.config.mode == "research_only":
                 from . import workspace_readonly
 
@@ -519,7 +556,8 @@ class Workspace(RunContext):
                         lambda db, run: workspace_validation.begin(self),
                     )
                 else:
-                    workspace_validation.collect(self)
+                    if not workspace_validation.collect(self, runtime):
+                        break
             elif phase == "AWAITING_CLARIFICATION" and self.read("revision", self.iid):
                 # This fixture revision preserves the entry paths. Rebind the
                 # existing decision to the new spec through a fresh job.
@@ -543,7 +581,8 @@ class Workspace(RunContext):
                     workspace_inference.recover(self)
                 break
             elif phase == "TESTING" and self.read("study_dispatch", self.iid):
-                workspace_study.collect(self)
+                if not workspace_study.collect(self, runtime):
+                    break
             elif (
                 automatic and phase == "IMPLEMENTING" and self.read("handoff", self.iid)
             ):
@@ -556,6 +595,11 @@ class Workspace(RunContext):
                     lambda db, run: workspace_study.begin(self, False),
                 )
             elif phase == "SYNTHESIZING":
+                if workspace_study.modeled(self):
+                    from . import workspace_semantic
+
+                    if workspace_semantic.pending(self):
+                        break
                 workspace_study.synthesize(self)
             elif phase == "AWAITING_REVIEW":
                 if not self.read("validation", self.iid):
@@ -584,6 +628,42 @@ class Workspace(RunContext):
             return self.move(status="BLOCKED", reason=str(error)[:500])
 
         self.checkpoint("authoring interrupted", interrupt)
+
+    def apply_control(self):
+        """Honor a queued operator stop after sealing the in-flight attempt."""
+        signal = self.stop_requested()
+        if signal is None:
+            return False
+
+        def stop(db, run):
+            db.execute(
+                "UPDATE control_requests SET applied=? WHERE id=?",
+                (self.ledger.now(), signal["id"]),
+            )
+            if signal["command"] == "pause":
+                return self.move(status="PAUSED", reason=signal["reason"])
+            return self.cancel(signal["reason"])
+
+        self.checkpoint("apply operator request", stop, inputs={"signal": signal["id"]})
+        return True
+
+    def request_stop(self, command, data, request, expected):
+        reason = data.get("reason", "operator pause").strip()
+        if not reason:
+            raise ValueError("cancellation requires a reason")
+        self.db.execute(
+            "INSERT INTO control_requests VALUES(?,?,?,?,?,NULL)",
+            (request, self.rid, command, reason, expected),
+        )
+
+    def cancel(self, reason):
+        if not reason.strip():
+            raise ValueError("cancellation requires a reason")
+        Evidence.close_recordings(self)
+        self.ledger.set_state(
+            self.db, self.rid, status="CANCELLED", reason=reason.strip()
+        )
+        return {}
 
     def status(self):
         if self.config.mode == "research_only":
@@ -713,7 +793,66 @@ class Workspace(RunContext):
             "untrusted_dispatch_enabled": False,
         }
 
-        if trial:
+        if workspace_study.modeled(self):
+            from . import workspace_panel, workspace_semantic
+
+            validation_stage = run["phase"] == "VALIDATING" or bool(validation)
+            panel = workspace_panel.summary(self, validation=validation_stage)
+            # Keep the locked model, rates and total cap visible between panels.
+            first = self.db.execute(
+                "SELECT id FROM iterations WHERE run=? ORDER BY number LIMIT 1",
+                (self.rid,),
+            ).fetchone()
+            policy = self.read("panel_dispatch", f"{first['id']}:iteration")
+            semantic = (
+                workspace_semantic.status(self)
+                if workspace_study.collected(self)
+                else None
+            )
+            status.update(
+                execution="model-panel",
+                panel=panel,
+                model_policy={
+                    key: policy[key]
+                    for key in (
+                        "provider",
+                        "model",
+                        "input_rate",
+                        "output_rate",
+                        "max_input",
+                        "prompt_digest",
+                        "run_cap_microdollars",
+                    )
+                }
+                | {
+                    "spent_microdollars": run["spent"],
+                    "reserved_microdollars": run["reserved"],
+                    "remaining_microdollars": max(
+                        0,
+                        policy["run_cap_microdollars"] - run["spent"] - run["reserved"],
+                    ),
+                },
+                semantic_review=semantic,
+                can_fund_panel=workspace_panel.can_fund(self),
+            )
+            if active and run["phase"] in ("TESTING", "VALIDATING", "SYNTHESIZING"):
+                actions[:] = ["pause", "cancel"]
+                if workspace_study.collected(self):
+                    if semantic and semantic["pending"]:
+                        actions.append("semantic")
+                        pending.append({"key": "semantic", **semantic})
+                    else:
+                        actions.append("resume")
+                elif not panel or panel["can_dispatch"]:
+                    actions.append("panel")
+                else:
+                    actions.append("resume")
+            if stop := self.stop_requested():
+                status["queued"] = stop["command"]
+                actions[:] = ["resume"]
+            if panel and "panel" not in actions:
+                panel["can_dispatch"] = False
+        elif trial:
             status["execution"] = "single-participant"
             status["inference"] = {
                 key: trial[key]
@@ -732,14 +871,54 @@ class Workspace(RunContext):
                 "reserved_microdollars": run["reserved"],
                 "scored_study": False,
             }
+        elif (
+            "study" in actions
+            and self.sandboxed
+            and self.config.mode == "supervised"
+            and self.iteration["number"] == 1
+            and not self.iteration["parent"]
+        ):
+            actions.append("panel")
+        if "panel" in actions:
+            # The winning release can be older than the current head. Show the
+            # operator exactly which reference files and QA results to inspect.
+            selected = run["phase"] == "VALIDATING"
+            iid = status["selection"]["candidate"] if selected else self.iid
+            tested = self.read("release", iid)
+            status["panel_target"] = {
+                "kind": "validation" if selected else "iteration",
+                "iteration": iid,
+                "commit": tested["commit"],
+                "build_digest": tested["build_digest"],
+                "reference_path": (
+                    Path(tested["bundle_path"]).parent / "reference"
+                ).as_posix(),
+                "qa_path": tested["qa_path"],
+            }
         return status
 
     def command(self, cmd, data, request, expected):
         def apply(db, run):
             if cmd == "resume" and run["status"] == "RECOVERING":
                 return {}
-            if cmd not in self.status()["next_actions"]:
+            current = self.status()
+            if cmd not in current["next_actions"]:
                 raise ConflictError("operation unavailable at this checkpoint")
+            if cmd in ("pause", "cancel") and (current.get("panel") or {}).get(
+                "interrupted"
+            ):
+                self.request_stop(cmd, data, request, expected)
+                status = "RECOVERING" if run["status"] == "BLOCKED" else "RUNNING"
+                return self.move(
+                    status=status,
+                    reason="recover interrupted panel before operator stop",
+                )
+            if cmd == "panel":
+                raise ConflictError("panel requires explicit authorization")
+            if cmd == "semantic":
+                from . import workspace_semantic
+
+                return workspace_semantic.submit(self, data, request, expected)
             if cmd == "walkthrough":
                 from . import workspace_presentation
 
@@ -747,13 +926,24 @@ class Workspace(RunContext):
             if cmd == "validate":
                 return workspace_validation.begin(self)
             if cmd == "review":
+                if "metric" in data and (
+                    not workspace_study.modeled(self)
+                    or self.read("validation", self.iid)
+                ):
+                    raise ConflictError(
+                        "finding or metric requires a model development review"
+                    )
                 if self.read("validation", self.iid):
                     if data.get("direction") or data.get("protect"):
                         raise ConflictError(
                             "a validation review cannot revise the design"
                         )
-                    return workspace_validation.finish(self, data)
-                return workspace_history.decide(self, data)
+                    return workspace_validation.finish(
+                        self, data, request=request, expected=expected
+                    )
+                return workspace_history.decide(
+                    self, data, request=request, expected=expected
+                )
             if cmd == "study":
                 return workspace_study.begin(self, data["retry_drill"])
             if cmd == "feedback":
@@ -776,11 +966,9 @@ class Workspace(RunContext):
             if cmd == "resume":
                 status = "RECOVERING" if run["status"] == "BLOCKED" else "RUNNING"
                 return self.move(status=status, reason="operator resumed workspace")
-            reason = data["reason"].strip()
-            if not reason:
-                raise ValueError("cancellation requires a reason")
-            self.ledger.set_state(db, self.rid, status="CANCELLED", reason=reason)
-            return {}
+            if cmd == "cancel":
+                return self.cancel(data["reason"])
+            raise ConflictError("unsupported operator command")
 
         return self.checkpoint(
             cmd,

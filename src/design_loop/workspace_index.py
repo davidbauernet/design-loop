@@ -11,11 +11,20 @@ from urllib.parse import quote
 from . import archive_views, workspace_archive
 from .budgets import usd_to_microdollars
 from .storage import IntegrityError
-from .workspace_report import _esc, _items, _kpi, _label, _score, _table, anchor
+from .workspace_report import (
+    _esc,
+    _inference,
+    _items,
+    _kpi,
+    _label,
+    _score,
+    _table,
+    anchor,
+)
 from .workspace_report_assets import STYLE
 
 
-def costs(c, *, session_cap=None):
+def costs(c, *, session_cap=None, run_cap_microdollars=None):
     """Uncertain reservations still consume the cap. Reads must never settle them."""
     amounts = dict.fromkeys(("settled", "reserved", "unknown"), 0)
     for row in c.db.execute(
@@ -27,6 +36,8 @@ def costs(c, *, session_cap=None):
         amounts[row["status"]] = row["amount"]
     cap = c.config.limits.cost_limit_usd if session_cap is None else session_cap
     limit = None if cap is None else usd_to_microdollars(cap)
+    if run_cap_microdollars is not None:
+        limit = run_cap_microdollars
     remaining = None if limit is None else max(0, limit - sum(amounts.values()))
     return {"unit": "microdollars", **amounts, "limit": limit, "remaining": remaining}
 
@@ -57,13 +68,15 @@ def _history(c, iid, kind):
 class Views:
     """Only link to known review packets. Never accept external URLs or unsealed files."""
 
-    def __init__(self, c, *, trial=False):
+    def __init__(self, c, *, trial=False, modeled=False):
         self.c = c
         self.links = {}
         self.scenes = {}
         self.limitations = [
             "One simulated participant using a mock account. No panel score, selection or holdout result."
             if trial
+            else "Simulated model participants use mock accounts. Findings are hypotheses for human research."
+            if modeled
             else "Synthetic fixture with mock accounts. No live model or human usability study was run.",
             "Recorded charges cover ledger entries only. An uncapped run or zero settled cost does not imply free operation.",
         ]
@@ -168,7 +181,15 @@ class Views:
                 if retest["comparable"]
                 else "Incomparable protocols"
             )
-            parts.append(f"""<div class="choice"><b>Discovery retest · {score}</b>
+            metric = _esc(_label(retest.get("metric", "discovery")))
+            if "accepted" in retest:
+                score += (
+                    " · "
+                    + {True: "Met", False: "Missed", None: "Incomplete"}[
+                        retest["accepted"]
+                    ]
+                )
+            parts.append(f"""<div class="choice"><b>{metric} retest · {score}</b>
                 <p>{_esc(retest["acceptance_check"])}</p>
                 <small>{_esc(retest["change"])} · {_esc(retest["child_commit"])}</small></div>""")
         for f in c.read("findings", iid, []):
@@ -185,6 +206,8 @@ class Views:
                 anchor("thread", d["thread_id"])
                 if d.get("thread_id")
                 else anchor("finding", d["finding_ref"])
+                if d.get("finding_ref")
+                else "study"
             )
             label = _label(d["response"])
             if d.get("finding_ref"):
@@ -235,10 +258,16 @@ class Views:
                 if report["qualifies"]
                 else "Development target unmet"
             )
+            if not score["coverage_complete"]:
+                qualified = "Study incomplete"
             if readonly:
                 qualified = "Research only · no selection"
             metrics = f"""<div class="score"><b>{_score(score["aggregate"])}</b> weighted · {qualified}
                 <small>{score["counted_assignments"]} / {score["expected_assignments"]} counted · {len(report["attempts"])} attempts</small></div>"""
+            if report.get("inference"):
+                metrics += _details(
+                    "Model and panel costs", _inference(report["inference"])
+                )
         if coverage:
             links.append(self.evidence(coverage["index"], "Source coverage"))
             self.limitations.extend(coverage.get("unknown", []))
@@ -343,6 +372,9 @@ class Views:
             body += f"""<div class="choice"><b>Reserved validation · {_esc(_label(validation["outcome"]))}</b>
                 <p>{_score(validation["aggregate"])} weighted · {validation["counted"]} / {validation["expected"]} counted · {validation["attempts"]} attempts</p>
                 {link} · <code>{_esc(validation["commit"])}</code></div>"""
+            body += _inference(
+                self.c.read("validation", self.c.iid)["report"].get("inference")
+            )
         else:
             body += "<p>No reserved validation result recorded.</p>"
         if d := status.get("validation_decision"):
@@ -376,6 +408,9 @@ def _operation(c, status, budget):
     questions = _items([p["question"] for p in status["pending"] if p.get("question")])
     actions = " · ".join(status["next_actions"]) or "None available"
     reason = (status["reason"] or "").replace(str(c.root), "[project]")
+    semantic = status.get("semantic_review")
+    if semantic and semantic["pending"]:
+        actions += f" · {semantic['pending']} blinded answers awaiting {semantic['stage']} review"
     return f"""<b>Checkpoint {status["revision"]}</b> · {_esc(c.run["updated"])}
         <p>{_esc(reason)}</p>{questions}<p><b>Available actions</b> · {_esc(actions)}</p>
         <h3>Charges in USD</h3>{ledger}
@@ -413,10 +448,20 @@ def publish(c):
     elapsed = datetime.fromisoformat(c.run["updated"]) - datetime.fromisoformat(start)
     duration = str(max(elapsed, timedelta())).split(".")[0]
     trial = status.get("inference")
-    views = Views(c, trial=bool(trial))
+    modeled = status.get("execution") == "model-panel"
+    views = Views(c, trial=bool(trial), modeled=modeled)
     rounds = "".join(views.round(row) for row in rows)
     result = views.outcome(status)
-    budget = costs(c, session_cap=trial["cap_usd"] if trial else None)
+    panel = status.get("panel")
+    if modeled and panel is None:
+        from . import workspace_panel
+
+        panel = workspace_panel.summary(c, iid=rows[0]["id"])
+    budget = costs(
+        c,
+        session_cap=trial["cap_usd"] if trial else None,
+        run_cap_microdollars=panel["run_cap_microdollars"] if panel else None,
+    )
     session = None
     if trial:
         from . import release, workspace_inference
@@ -503,5 +548,13 @@ def publish(c):
         "outcome": outcome,
         "costs": budget,
         **({"inference": trial, "participant": session} if trial else {}),
+        **(
+            {
+                "panel": status.get("panel"),
+                "semantic_review": status.get("semantic_review"),
+            }
+            if modeled
+            else {}
+        ),
         "limitations": limitations,
     }

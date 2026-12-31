@@ -317,6 +317,7 @@ def collect_attempts(
     *,
     capture_interrupted=False,
     session_config=None,
+    permit_dispatch=None,
 ):
     """Share the dispatch journal and evidence checks across trusted browser adapters."""
     cfg = session_config or c.config
@@ -565,10 +566,11 @@ def collect_attempts(
 
     def pending(a):
         previous = evidence[a.id]
-        return len(previous) <= limits.session_retries and all(
+        eligible = len(previous) <= limits.session_retries and all(
             item["receipt"]["outcome"] in {"interrupted", "infrastructure"}
             for item in previous
         )
+        return eligible and (permit_dispatch is None or permit_dispatch(a, previous))
 
     with ThreadPoolExecutor(max_workers=limits.parallel_sessions) as pool:
         while not getattr(c, "stop_requested", lambda: False)():

@@ -130,10 +130,11 @@ def _inputs(c, scene):
     return plan, panel
 
 
-def begin(c):
+def begin(c, *, model=False):
     if (
         c.run["phase"] != "VALIDATING"
         or c.read("validation_dispatch", c.iid)
+        or model != workspace_study.modeled(c)
         or c.db.execute(
             """SELECT 1 FROM assignments a JOIN iterations i ON i.id=a.iteration
         WHERE i.run=? AND a.cohort='holdout'""",
@@ -183,7 +184,9 @@ def _measure(c, scene, panel, root):
     evidence = workspace_study.evidence(
         c, panel, scene["release"], validation=scene["iteration"]
     )
-    if any(not attempts for attempts in evidence.values()):
+    if not workspace_study.modeled(c) and any(
+        not attempts for attempts in evidence.values()
+    ):
         raise IntegrityError("missing validation attempt journal")
     report, findings = workspace_research.synthesize(
         c, panel, evidence, root / "reports", validation=scene
@@ -209,24 +212,42 @@ def _complete(c, reason):
     return {}
 
 
-def collect(c):
+def collect(c, runtime=None):
     from . import workspace_report
 
     scene = selected(c)
     panel = _check(c, scene)
     iid = scene["iteration"]
     root = workspace_study.validation_folder(c, iid)
-    workspace_study.collect_panel(
-        c,
-        iid,
-        panel,
-        scene["release"],
-        scene["candidate"]["info"],
-        root / "reports",
-        "validation",
-    )
-    if c.apply_control():
-        return
+    modeled = workspace_study.modeled(c)
+    if not workspace_study.collected(c):
+        if (
+            not workspace_study.collect_panel(
+                c,
+                iid,
+                panel,
+                scene["release"],
+                scene["candidate"]["info"],
+                root / "reports",
+                "validation",
+                runtime=runtime,
+            )
+            or c.apply_control()
+        ):
+            return False
+        if modeled:
+            c.advance(
+                None,
+                "validation attempts recorded for blinded review",
+                lambda: c.put(
+                    "validation_complete", c.iid, {"iteration": iid}, iid=iid
+                ),
+            )
+    if modeled:
+        from . import workspace_semantic
+
+        if workspace_semantic.pending(c):
+            return False
     scene = selected(c)
     report, findings = _measure(c, scene, panel, root)
     out = root / "boards" / new_id()
@@ -272,6 +293,7 @@ def collect(c):
         )
 
     c.checkpoint("publish separate holdout result", publish)
+    return True
 
 
 def selection(c, validation):
@@ -290,6 +312,9 @@ def summary(c):
     score = report["scores"]["overall"]
     return {
         "iteration": data["iteration"],
+        **(
+            {"inference": report.get("inference")} if workspace_study.modeled(c) else {}
+        ),
         "commit": report["build_ref"],
         "build_digest": data["build_digest"],
         "index": data["index"],
@@ -314,6 +339,10 @@ def audit(c, scene):
     if not data:
         if c.run["phase"] != "VALIDATING":
             raise IntegrityError("missing validation report")
+        if workspace_study.modeled(c):
+            from . import workspace_panel
+
+            workspace_panel.audit(c, validation=True)
         return None
     iid = scene["iteration"]
     root = workspace_study.validation_folder(c, iid)
@@ -349,12 +378,16 @@ def audit(c, scene):
             != (result["review_id"], result["review_revision"])
         ):
             raise IntegrityError("closure does not acknowledge the validation review")
+        if workspace_study.modeled(c):
+            workspace_history.verify_review(
+                c, c.read("validation_review", c.iid), decision
+            )
     elif c.run["phase"] != "AWAITING_REVIEW":
         raise IntegrityError("unsuccessful validation requires review")
     return result
 
 
-def finish(c, data):
+def finish(c, data, *, request=None, expected=None):
     result = summary(c)
     if (
         data["action"] != "finish"
@@ -379,4 +412,11 @@ def finish(c, data):
         at=datetime.now(UTC),
     )
     c.put("validation_decision", c.iid, decision, "human", iid=result["iteration"])
+    if workspace_study.modeled(c):
+        c.put(
+            "validation_review",
+            c.iid,
+            workspace_history.review_receipt(data, request, expected),
+            iid=result["iteration"],
+        )
     return _complete(c, "closed after validation review: " + decision.rationale)

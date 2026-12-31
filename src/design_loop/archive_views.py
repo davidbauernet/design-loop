@@ -172,9 +172,11 @@ class _Evidence:
             notes.append(f"<p><b>Retest</b> · {escape(check)}</p>")
         if retest := scene.get("retest"):
             before, after = retest["baseline"], retest["observed"]
-            finding = retest["disposition"]["finding_ref"]
+            metric = escape(retest.get("metric", "discovery").capitalize())
+            finding = (retest.get("disposition") or {}).get("finding_ref")
+            detail = f" · {escape(finding)}" if finding else ""
             notes.append(
-                f"<p><b>Discovery retest</b> · {escape(finding)}<br>"
+                f"<p><b>{metric} retest</b>{detail}<br>"
                 f"{before['earned']:g}/{before['possible']} → {after['earned']:g}/{after['possible']} "
                 f"on {escape(retest['change'])}</p>"
             )

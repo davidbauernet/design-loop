@@ -93,7 +93,12 @@ def _candidate(folder: Path, binding: research.SessionBinding):
     return folder, info
 
 
-def _check_assignment(assignment: Assignment, binding: research.SessionBinding):
+def _check_assignment(
+    assignment: Assignment,
+    binding: research.SessionBinding,
+    *,
+    validation_authorized=False,
+):
     if (
         (
             binding.assignment,
@@ -111,10 +116,14 @@ def _check_assignment(assignment: Assignment, binding: research.SessionBinding):
         )
         or binding.adapter not in {"scripted", "sdk"}
         # The one-participant live probe must never consume the reserved panel.
-        # Phase 6 validates frozen builds with the scripted holdout.
+        # Only the separately authorized panel dispatcher enables SDK validation.
         or binding.kind
         != ("validation" if assignment.cohort == "holdout" else "iteration")
-        or (binding.adapter == "sdk" and binding.kind != "iteration")
+        or (
+            binding.adapter == "sdk"
+            and binding.kind != "iteration"
+            and not validation_authorized
+        )
         or assignment.scenario.fixture_ref != "profile.penny.v1"
         or assignment.scenario.start_path != "/"
         or assignment.scenario.outcome_check != research.PILOT_CHECK
@@ -337,7 +346,13 @@ def run(
     calls: participant.Calls | None = None,
 ) -> dict:
     """Produce a raw attempt receipt. The controller journals and seals its result."""
-    _check_assignment(assignment, binding)
+    _check_assignment(
+        assignment,
+        binding,
+        validation_authorized=isinstance(calls, participant.Calls)
+        and calls.phase == "VALIDATING"
+        and bool(calls.panel_ref),
+    )
     if (binding.adapter == "sdk") != (calls is not None):
         raise ConflictError("participant adapter and inference channel do not match")
     folder, info = _candidate(folder, binding)

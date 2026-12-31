@@ -159,7 +159,7 @@ def validate_request(view, output_type, max_tokens):
     return view
 
 
-def _payload(view, output_type, max_tokens, model):
+def _payload(view, output_type, max_tokens, model, *, instructions=None):
     validate_model(model)
     view = validate_request(view, output_type, max_tokens)
     text, image = agents.public_input(view)[0]["content"]
@@ -168,7 +168,8 @@ def _payload(view, output_type, max_tokens, model):
     schema["required"] = list(schema["properties"])
     for field in schema["properties"].values():
         field.pop("default", None)
-    instructions = agents.instructions("participant", version=3)
+    if instructions is None:
+        instructions = agents.instructions("participant", version=3)
     return {
         "model": model,
         "messages": [
@@ -257,13 +258,38 @@ def _parse(raw, output_type, model, token):
 class Fireworks:
     """Use an exchanged bearer in memory, with a fresh client for each call."""
 
-    def __init__(self, token: str):
+    def __init__(self, token: str, *, retry_throttles=False):
         if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
             raise ValueError("expected a Fireworks bearer token")
         self._token = token
+        self._retry_throttles = retry_throttles
+        # Pin one immutable prompt across every call in the authorized panel.
+        self._instructions = agents.instructions("participant", version=3)
+        self.prompt_digest = agents.digest(self._instructions)
 
-    async def invoke(self, view, output_type, max_tokens, *, model):
-        payload = _payload(view, output_type, max_tokens, model)
+    async def invoke(self, view, output_type, max_tokens, *, model, before_send=None):
+        headers_started = False
+
+        def check_unsent():
+            if headers_started:
+                raise InferenceError("unexpected repeat Fireworks request")
+            if before_send is not None:
+                before_send()
+
+        async def check_dispatch(_request):
+            check_unsent()
+
+        async def trace(event, _info):
+            # The pinned HTTP/1.1 transport can spend time connecting after
+            # the request hook. Fence the first write without exposing headers.
+            nonlocal headers_started
+            if event == "http11.send_request_headers.started":
+                check_unsent()
+                headers_started = True
+
+        payload = _payload(
+            view, output_type, max_tokens, model, instructions=self._instructions
+        )
         headers = {
             "Authorization": f"Bearer {self._token}",
             "Accept-Encoding": "identity",
@@ -272,14 +298,32 @@ class Fireworks:
         try:
             async with (
                 httpx2.AsyncClient(
-                    timeout=60, follow_redirects=False, trust_env=False
+                    timeout=60,
+                    follow_redirects=False,
+                    trust_env=False,
+                    http2=False,
+                    event_hooks={"request": [check_dispatch]},
                 ) as client,
-                client.stream("POST", _CHAT, headers=headers, json=payload) as response,
+                client.stream(
+                    "POST",
+                    _CHAT,
+                    headers=headers,
+                    json=payload,
+                    extensions={"trace": trace},
+                ) as response,
             ):
                 if response.status_code != 200:
+                    # Only an explicit rate-limit rejection is safe to retry.
+                    # Keep the one-shot Phase 7 transport conservative.
+                    throttle = self._retry_throttles and response.status_code == 429
                     raise InferenceError(
                         "Fireworks inference request failed",
                         status_code=response.status_code,
+                        rejected=throttle,
+                        transient=throttle,
+                        retry_after=response.headers.get("retry-after", "")
+                        if throttle
+                        else "",
                     )
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise InferenceError("unexpected Fireworks response encoding")

@@ -71,6 +71,7 @@ class Interview(Record):
 
 class ImpressionReview(Record):
     reviewer: Text
+    ambiguous: bool = False
     offering: bool
     audience: bool
     cues: list[Text]
@@ -157,6 +158,7 @@ class RoundReport(Record):
     protocol: Text
     kind: Literal["iteration", "validation"]
     participant_adapter: Literal["scripted", "sdk", "host"] = "scripted"
+    inference: dict[str, object] | None = None
     scores: RoundScores
     gates: FidelityReport | None
     gate_passed: bool

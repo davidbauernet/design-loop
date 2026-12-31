@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from os.path import relpath
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -144,6 +145,34 @@ def _project_ref(root: Path, directory: Path, name: str) -> str:
     return path.relative_to(root).as_posix()
 
 
+def _detours(receipt: research.BrowserReceipt) -> dict[str, int]:
+    """First off-route navigation per screen, excluding Penny's default tab."""
+    route = {
+        "dashboard",
+        "account.overview",
+        "account.professional",
+        research.PILOT_EDITOR_SCREEN,
+    }
+    previous = receipt.capture["start_screen"]
+    visits = {}
+    for index, event in enumerate(receipt.events, 1):
+        screen = event["screen"]
+        # CLR-001 opens Personal Information from the overview automatically.
+        # Remaining on it is not evidence that the participant chose this tab.
+        automatic = (
+            previous == "account.overview" and screen == "account.personal.editor"
+        )
+        if (
+            screen != previous
+            and screen not in route
+            and not automatic
+            and event["action"] in {"click", "key"}
+        ):
+            visits.setdefault(screen, index)
+        previous = screen
+    return visits
+
+
 def _anchor(
     root: Path,
     output: Path,
@@ -152,6 +181,7 @@ def _anchor(
     *,
     editor: bool,
     first: bool = False,
+    focus: str | None = None,
 ) -> FindingAnchor:
     bound = receipt.binding
     directory = research.attempt_directory(output, bound)
@@ -162,6 +192,19 @@ def _anchor(
         for index, item in enumerate(receipt.events, 1)
         if (bound.device, item["screen"]) in frames
     ]
+    if focus == "initial":
+        events = []
+    elif focus not in (None, "last", "interview", "editor"):
+        if focus == "back":
+            matches = [
+                (index, item) for index, item in events if item["action"] == "back"
+            ]
+        else:
+            visit = _detours(receipt).get(focus)
+            matches = [(index, item) for index, item in events if index == visit]
+        if not matches:
+            raise IntegrityError("finding lacks a matching event on an approved frame")
+        events = matches[:1]
     if editor:
         preferred = [
             (index, item)
@@ -190,7 +233,11 @@ def _anchor(
         index, point = 0, None
         screen = capture.get("start_screen")
         screenshot = assets["initial"]
-        event_file = assets.get("terminal") or assets["capture"]
+        event_file = (
+            assets["first_impression"]
+            if focus == "initial"
+            else assets.get("terminal") or assets["capture"]
+        )
     frame = frames.get((bound.device, screen))
     if frame is None:
         raise IntegrityError("recorded screen has no corresponding approved frame")
@@ -218,6 +265,160 @@ def _legacy(finding: WorkspaceFinding, output: Path, root: Path) -> FindingRecor
     return FindingRecord.model_validate(body)
 
 
+@dataclass(frozen=True)
+class _Signal:
+    key: str
+    eligible: list[AttemptRecord]
+    affected: list[AttemptRecord]
+    observation: str
+    category: str
+    recommendation: str
+    check: str
+    focus: str
+    contrary: list[AttemptRecord] | None = None
+
+
+def _opinions(items, focus):
+    for item in items:
+        if focus == "initial":
+            impression = item.first_impression
+            yield " · ".join(
+                [impression.offering, impression.audience, *impression.noticed]
+            )
+        elif item.interview:
+            interview = item.interview
+            if focus == "interview":
+                yield (
+                    f"Confidence {interview.trust_rating}/5 · Continue "
+                    f"{'yes' if interview.would_continue else 'no'} · {interview.needed}"
+                )
+            else:
+                yield interview.confusion
+
+
+def _signals(counted, reached, verified, required, baseline, receipt):
+    """Keep the eligible population and evidence selector with each observation."""
+    missed = [item for item in counted if item not in reached]
+    concerns = list(_opinions(missed, "last"))
+    labels = concerns and all("labels" in text.casefold() for text in concerns)
+    yield _Signal(
+        "destination-missed",
+        counted,
+        missed,
+        "The required editor was never visited in these counted attempts.",
+        "copy" if labels else "architecture",
+        "Test clearer section wording while preserving the account layout and compare unassisted discovery."
+        if labels or required is None
+        else "Review the final screen and expected next step to locate barriers to discovery.",
+        "Count unassisted visits to Professional Information for every eligible task in the retest.",
+        "last",
+        reached,
+    )
+    yield _Signal(
+        "outcome-unverified",
+        counted,
+        [item for item in reached if item not in verified],
+        "The editor was reached, but the saved fixture did not verify the requested title."
+        if required is None
+        else "The editor was reached without a verified save of the requested title.",
+        "simulation",
+        "Retest title confirmation separately to distinguish interface friction from the scripted wrong entry."
+        if required is None
+        else "Examine the final actions and proof to distinguish abandonment from an unsuccessful save.",
+        "Verify the requested title and unchanged employer after reload for every successful retest attempt.",
+        "editor",
+        verified,
+    )
+    if required is None:
+        return
+    impressions = [item for item in counted if item.impression_reviews]
+    yield _Signal(
+        "comprehension",
+        impressions,
+        [
+            item
+            for item in impressions
+            if not (
+                item.impression_reviews[-1].offering
+                and item.impression_reviews[-1].audience
+            )
+        ],
+        "The initial description missed the offering or the intended audience.",
+        "copy",
+        "Test what the dashboard communicates before revealing any task.",
+        "Meet the locked comprehension target on newly collected first impressions.",
+        "initial",
+    )
+    yield _Signal(
+        "clarity",
+        impressions,
+        [
+            item
+            for item in impressions
+            if set(item.impression_reviews[-1].cues) != required
+        ],
+        "First impressions omitted at least one essential visual cue.",
+        "design",
+        "Inspect the missed cues and their prominence on each affected device.",
+        "Increase credited cue opportunities as a share of all expected cues.",
+        "initial",
+    )
+    yield _Signal(
+        "continuation",
+        counted,
+        [
+            item
+            for item in counted
+            if item.interview
+            and (not item.interview.would_continue or item.interview.trust_rating < 3)
+        ],
+        "The interview recorded low confidence (1–2 of 5) or reluctance to continue.",
+        "product",
+        "Investigate stated concerns separately from success on the task.",
+        "Reduce the share reporting low confidence or unwillingness to continue.",
+        "interview",
+    )
+    detours = defaultdict(list)
+    for item in counted:
+        for screen in _detours(receipt(item)):
+            detours[screen].append(item)
+    for screen, affected in sorted(detours.items()):
+        yield _Signal(
+            f"detour-{screen}",
+            counted,
+            affected,
+            f"Participants visited {screen} while attempting the professional update.",
+            "architecture",
+            "Examine what participants expected when opening this section.",
+            "Reduce the share of assignments with a detour to this section.",
+            screen,
+        )
+    yield _Signal(
+        "backtracking",
+        counted,
+        [
+            item
+            for item in counted
+            if any(e["action"] == "back" for e in receipt(item).events)
+        ],
+        "Participants used browser history to go back during the task.",
+        "architecture",
+        "Review the preceding screen and the expected next step before changing the route.",
+        "Reduce the share of attempts requiring a browser back action.",
+        "back",
+    )
+    yield _Signal(
+        "efficiency",
+        verified,
+        [item for item in verified if item.result.actions > baseline],
+        f"Verified saves exceeded the locked baseline of {baseline} actions.",
+        "design",
+        "Examine extra steps in successful sessions for avoidable friction.",
+        "Increase the share of verified saves within the original action baseline.",
+        "last",
+    )
+
+
 def _brief(
     assignments: Sequence[Assignment],
     attempts: Sequence[AttemptRecord],
@@ -226,7 +427,9 @@ def _brief(
     root: Path,
     output: Path,
     build_ref: str,
+    required_cues: set[str] | None = None,
 ) -> tuple[list[WorkspaceFinding], list[str]]:
+    live = required_cues is not None
     by_id = {assignment.id: assignment for assignment in assignments}
     scenarios: dict[str, list[AttemptRecord]] = defaultdict(list)
     for attempt in attempts:
@@ -255,82 +458,90 @@ def _brief(
         defects = [item for item in items if item.result.outcome == "prototype_defect"]
         if verified:
             strengths.append(
-                f"In {scenario}, {len(profiles(verified))} distinct scripted profiles "
+                f"In {scenario}, {len(profiles(verified))} distinct {'simulated' if live else 'scripted'} profiles "
                 "saved the requested title, retained the employer and passed the reload check."
             )
 
-        missed = [item for item in counted if item not in reached]
-        unsuccessful = [item for item in reached if item not in verified]
-        for key, affected, contrary in (
-            ("destination-missed", missed, reached),
-            ("outcome-unverified", unsuccessful, verified),
+        baseline = by_id[items[0].result.assignment].scenario.action_baseline
+        for signal in _signals(
+            counted, reached, verified, required_cues, baseline, receipt
         ):
+            affected = signal.affected
             if not affected:
                 continue
-            discovery = key == "destination-missed"
-            opinions = [item.interview.confusion for item in affected if item.interview]
+            focus = signal.focus
+            journey_failure = signal.contrary is not None
+            contrary = (
+                signal.contrary
+                if journey_failure
+                else [item for item in signal.eligible if item not in affected]
+            )
             anchors = [
-                _anchor(root, output, frames, receipt(item), editor=not discovery)
+                _anchor(
+                    root,
+                    output,
+                    frames,
+                    receipt(item),
+                    editor=focus == "editor",
+                    focus=focus,
+                )
                 for item in affected
             ]
             counterexamples = [
-                _anchor(root, output, frames, receipt(item), editor=True, first=True)
+                _anchor(
+                    root,
+                    output,
+                    frames,
+                    receipt(item),
+                    editor=journey_failure,
+                    first=journey_failure,
+                    focus="initial" if focus == "initial" else "last",
+                )
                 for item in contrary
             ]
             count = len(profiles(affected))
             evidence = list(
                 dict.fromkeys(
                     ref
-                    for anchor in anchors
-                    for ref in (
-                        anchor.event_ref,
-                        anchor.screenshot_ref,
-                        anchor.interview_ref,
-                    )
-                    if ref is not None
+                    for a in anchors
+                    for ref in (a.event_ref, a.screenshot_ref, a.interview_ref)
+                    if ref
                 )
             )
+            screens = {screen for item in affected for screen in item.screens}
+            if live:
+                screens = {
+                    receipt(item).events[a.event_index - 1]["screen"]
+                    if a.event_index
+                    else receipt(item).capture["start_screen"]
+                    for a, item in zip(anchors, affected)
+                }
+            severity = "high" if journey_failure and count >= 2 else "medium"
+            confidence = "high" if count >= 2 else "medium"
+            if focus == "interview":
+                severity = "low"
+                if count == 1:
+                    confidence = "low"
             findings.append(
                 WorkspaceFinding(
-                    id=f"{scenario}.{key}",
+                    id=f"{scenario}.{signal.key}",
                     build_ref=build_ref,
-                    frame_ids=list(
-                        dict.fromkeys(anchor.frame_id for anchor in anchors)
-                    ),
+                    frame_ids=list(dict.fromkeys(a.frame_id for a in anchors)),
                     goal=goal,
-                    observation=(
-                        "The required editor was never visited in these counted attempts."
-                        if discovery
-                        else "The editor was reached, but the saved fixture did not verify the requested title."
-                    ),
-                    category=(
-                        "copy"
-                        if opinions
-                        and all("labels" in text.casefold() for text in opinions)
-                        else "architecture"
-                    )
-                    if discovery
-                    else "simulation",
+                    observation=signal.observation,
+                    category=signal.category,
                     affected=count,
-                    eligible=len(profiles(counted)),
-                    severity="high" if count >= 2 else "medium",
-                    confidence="high" if count >= 2 else "medium",
-                    owner="designer" if discovery else "researcher",
+                    eligible=len(profiles(signal.eligible)),
+                    severity=severity,
+                    confidence=confidence,
+                    owner="researcher"
+                    if focus in {"editor", "interview"}
+                    else "designer",
                     evidence=evidence,
-                    acceptance_check=(
-                        "Count unassisted visits to Professional Information for every eligible task in the retest."
-                        if discovery
-                        else "Verify the requested title and unchanged employer after reload for every successful retest attempt."
-                    ),
-                    screens=sorted(
-                        {screen for item in affected for screen in item.screens}
-                    ),
-                    opinions=opinions,
-                    recommendation=(
-                        "Test clearer section wording while preserving the account layout and compare unassisted discovery."
-                        if discovery
-                        else "Retest title confirmation separately to distinguish interface friction from the scripted wrong entry."
-                    ),
+                    acceptance_check=signal.check,
+                    screens=sorted(screens),
+                    opinions=list(_opinions(affected, focus)),
+                    recommendation=signal.recommendation,
                     anchors=anchors,
                     contrary=counterexamples,
                 )
@@ -390,8 +601,21 @@ def synthesize(
         or any(a.cohort != "holdout" for a in assignments)
     ):
         raise ConflictError("validation requires the locked holdout roster")
-    if c.config.agent_adapter != "scripted":
-        raise ConflictError("workspace synthesis currently requires scripted fixtures")
+    from .workspace_study import modeled
+
+    config = c.config
+    inference = None
+    reviews = None
+    if modeled(c):
+        from . import workspace_panel, workspace_semantic
+
+        inference = workspace_panel.audit(c, validation=validation is not None)
+        reviews = workspace_semantic.reviews(
+            c, assignments, evidence, validation=validation
+        )
+        config = config.model_copy(update={"agent_adapter": "sdk"})
+    elif config.agent_adapter != "scripted":
+        raise ConflictError("model synthesis requires an audited panel dispatch")
     root = c.root.resolve()
     output = output.absolute()
     if output.resolve() != output or not output.is_relative_to(root):
@@ -410,7 +634,14 @@ def synthesize(
             for index, item in enumerate(items, 1)
         }
         findings, strengths = _brief(
-            roster, attempts, receipts, frames, root, output, release["commit"]
+            roster,
+            attempts,
+            receipts,
+            frames,
+            root,
+            output,
+            release["commit"],
+            set(study.rubric.essential_cues) if inference is not None else None,
         )
         records.extend(findings)
         return [_legacy(finding, output, root) for finding in findings], strengths, []
@@ -424,7 +655,9 @@ def synthesize(
         assignments=assignments,
         evidence=evidence,
         study=study,
-        config=c.config,
+        config=config,
+        inference=inference,
+        impression_reviews=reviews,
         gates=gates,
         accessibility=checks,
         output_dir=output,

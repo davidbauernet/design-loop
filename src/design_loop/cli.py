@@ -62,6 +62,8 @@ def parser():
         "answer",
         "build",
         "study",
+        "panel",
+        "semantic",
         "validate",
         "feedback",
         "review",
@@ -145,6 +147,24 @@ def parser():
                 action="store_true",
                 help="interrupt one browser attempt and require a fresh context",
             )
+        if name == "panel":
+            from .workspace_panel import APPROVAL
+
+            for flag in (
+                "model",
+                "input-rate",
+                "output-rate",
+                "run-cap-usd",
+                "panel-cap-usd",
+            ):
+                p.add_argument("--" + flag, required=True)
+            p.add_argument(
+                "--approve",
+                required=True,
+                help=f'after inspecting panel_target, enter "{APPROVAL}"',
+            )
+        if name == "semantic":
+            p.add_argument("--file", help="submit a review of the blinded answers")
         if name == "walkthrough":
             p.add_argument("--target", required=True)
             p.add_argument("--target-revision", type=int, required=True)
@@ -172,8 +192,10 @@ def parser():
             p.add_argument("--action", required=True)
             p.add_argument("--direction")
             p.add_argument("--target-revision", type=int)
-            p.add_argument("--change", choices=["labels"])
+            p.add_argument("--change", choices=["labels", "overview"])
             p.add_argument("--thread")
+            p.add_argument("--finding")
+            p.add_argument("--metric")
             p.add_argument("--candidate")
             p.add_argument(
                 "--protect",
@@ -476,7 +498,16 @@ def dispatch(args):
             from . import workspace_cli
 
             return workspace_cli.dispatch(args, ledger, pid)
-        if cmd in ("build", "study", "validate", "feedback", "index", "walkthrough"):
+        if cmd in (
+            "build",
+            "study",
+            "panel",
+            "semantic",
+            "validate",
+            "feedback",
+            "index",
+            "walkthrough",
+        ):
             raise ValueError(f"{cmd} requires a workspace run")
         if cmd == "verify":
             return controller.Controller(ledger, args.run_id, pid).audit_run(), 0
@@ -491,7 +522,14 @@ def dispatch(args):
             if k not in ("cmd", "request_id", "expected_revision", "run_id", "json")
         }
         if cmd == "review":
-            for key in ("target_revision", "thread", "change", "candidate"):
+            for key in (
+                "target_revision",
+                "thread",
+                "change",
+                "candidate",
+                "finding",
+                "metric",
+            ):
                 if data.pop(key) is not None:
                     raise ValueError("workspace review options require a workspace run")
         if "file" in data:
