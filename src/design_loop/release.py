@@ -49,13 +49,18 @@ def _reference_docs(c, design):
     return references
 
 
-def inputs(c: Workspace):
+def inputs(c: Workspace, *, audit_cancelled=False):
     """Validate the persisted chain on every attempt, including after recovery."""
     if c.config.mode == "research_only":
         from . import workspace_readonly
 
         return workspace_readonly.inputs(c)
-    if c.iteration["state"] != "working" or c.iteration["access"] != "authoring":
+    expected_state = (
+        "quarantined"
+        if audit_cancelled and c.run["status"] == "CANCELLED"
+        else "working"
+    )
+    if c.iteration["state"] != expected_state or c.iteration["access"] != "authoring":
         raise ConflictError("workspace is not active")
     handoff = c.read("handoff", c.iid)
     if not handoff or handoff != c.handoff().model_dump():
@@ -341,13 +346,13 @@ def check_candidate(c: Workspace):
         )
 
 
-def verify(c: Workspace, *, coverage_only=False):
+def verify(c: Workspace, *, coverage_only=False, audit_cancelled=False):
     """Audit the saved build. Only an unscored read-only report can cite failed QA."""
     readonly = c.config.mode == "research_only"
     release = c.read("readonly_qa" if readonly else "release", c.iid)
     if not release:
         raise ConflictError("no verified release for this run")
-    kwargs, rows, _ = inputs(c)
+    kwargs, rows, _ = inputs(c, audit_cancelled=audit_cancelled)
     files = c.ledger.artifacts.verify(run_id=c.rid)
     attempts = []
     for number in range(1, release["number"] + 1):

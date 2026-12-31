@@ -7,8 +7,8 @@ from .adapters import workspace_build
 from .storage import ConflictError, IntegrityError, new_id
 
 
-def folder(c):
-    return c.ledger.artifacts.resolve(f"runs/{c.rid}/{c.iid}/research")
+def folder(c, iid=None):
+    return c.ledger.artifacts.resolve(f"runs/{c.rid}/{iid or c.iid}/research")
 
 
 def validation_folder(c, iid):
@@ -29,13 +29,36 @@ def _tested(c):
     return "readonly_qa" if c.config.mode == "research_only" else "release"
 
 
-def begin(c, drill):
+def modeled(c):
+    """A model panel binds every later development round and validation."""
+    return (
+        hasattr(c, "run")
+        and hasattr(c, "db")
+        and c.db.execute(
+            "SELECT 1 FROM documents WHERE run=? AND kind='panel_dispatch' LIMIT 1",
+            (c.rid,),
+        ).fetchone()
+        is not None
+    )
+
+
+def collected(c):
+    """The validation phase includes both collection and blinded grading."""
+    phase = c.run["phase"]
+    return phase == "SYNTHESIZING" or (
+        phase == "VALIDATING" and bool(c.read("validation_complete", c.iid))
+    )
+
+
+def begin(c, drill, *, model=False):
     if drill and not c.config.limits.session_retries:
         raise ConflictError("retry exercise requires an authorized retry")
     if (
         c.config.agent_adapter != "scripted"
         or c.read("study_dispatch", c.iid)
         or c.read("inference_dispatch", c.iid)
+        or (not model and modeled(c))
+        or (model and drill)
     ):
         raise ConflictError("expected a fresh scripted study")
     release.verify(c)
@@ -70,10 +93,10 @@ def inputs(c):
     return panel, plan, tested
 
 
-def collect(c):
+def collect(c, runtime=None):
     release.verify(c)
     panel, plan, tested = inputs(c)
-    collect_panel(
+    if not collect_panel(
         c,
         c.iid,
         panel,
@@ -82,14 +105,25 @@ def collect(c):
         folder(c) / "reports",
         "iteration",
         plan["retry_assignment"],
-    )
+        runtime=runtime,
+    ):
+        return False
     if not c.apply_control():
         c.advance("SYNTHESIZING", "development session attempts recorded")
+    return True
 
 
-def collect_panel(c, iid, panel, tested, info, output, kind, retry_assignment=None):
+def collect_panel(
+    c, iid, panel, tested, info, output, kind, retry_assignment=None, *, runtime=None
+):
     from .adapters import workspace_session
 
+    if modeled(c):
+        from . import workspace_panel
+
+        return workspace_panel.collect(
+            c, runtime, iid, panel, tested, info, output, kind
+        )
     production = c.ledger.artifacts.resolve(tested["bundle_path"]).parent
     limits = c.config.limits
 
@@ -117,14 +151,15 @@ def collect_panel(c, iid, panel, tested, info, output, kind, retry_assignment=No
         worker,
         capture_interrupted=True,
     )
+    return True
 
 
-def evidence(c, panel, tested, *, validation=None):
+def evidence(c, panel, tested, *, validation=None, iid=None):
     """Recover only receipts bound to the assigned session and its journal."""
     from .adapters import workspace_session
 
-    iid = validation or c.iid
-    root = validation_folder(c, iid) if validation else folder(c)
+    iid = validation or iid or c.iid
+    root = validation_folder(c, iid) if validation else folder(c, iid)
     assignments = {a.id: a for a in panel}
     data = {a.id: [] for a in panel}
     contexts = set()
@@ -262,6 +297,14 @@ def summary(c):
     board = c.read("board", c.iid) if board_current(c) else None
     return {
         "build_ref": result["build_ref"],
+        **(
+            {
+                "inference": result.get("inference"),
+                "changes": workspace_history.choices(c, workspace_history.protected(c)),
+            }
+            if modeled(c)
+            else {}
+        ),
         "expected": scores["expected_assignments"],
         "counted": scores["counted_assignments"],
         "attempts": len(result["attempts"]),
@@ -286,6 +329,8 @@ def summary(c):
 def audit(c):
     from . import workspace_research
 
+    if modeled(c):
+        workspace_history.verify_revision(c)
     panel, _, tested = inputs(c)
     receipts = evidence(c, panel, tested)
     report, findings = workspace_research.synthesize(

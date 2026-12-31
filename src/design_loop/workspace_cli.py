@@ -7,10 +7,16 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
 
-from . import config, workspace, workspace_study, workspace_validation
+from . import (
+    config,
+    workspace,
+    workspace_history,
+    workspace_study,
+    workspace_validation,
+)
 from .adapters import penny_workspace as penny
 from .heartbeat import heartbeat
-from .storage import ConflictError, LeaseError, json_data, new_id
+from .storage import ConflictError, IntegrityError, LeaseError, json_data, new_id
 
 
 def start_inputs(args, ledger):
@@ -67,17 +73,80 @@ def start_inputs(args, ledger):
     }
 
 
+def _verify_model(run):
+    """Verify live scores and approval history before serving restored evidence."""
+    from . import release, workspace_panel, workspace_semantic
+
+    files = run.ledger.artifacts.verify(run_id=run.rid)
+    workspace_history.audit_archives(run)
+    result = {"verified": True, "run_id": run.rid, "artifacts": len(files)}
+    if workspace_study.collected(run):
+        result["semantic_review"] = workspace_semantic.status(run)
+    if run.iteration["state"] != "frozen":
+        if run.read("release", run.iid):
+            result.update(release.verify(run, audit_cancelled=True))
+            workspace_history.verify_revision(run)
+        if run.read("study_dispatch", run.iid):
+            result["panel"] = workspace_panel.audit(run)
+            if run.run["status"] != "RUNNING" or run.stop_requested():
+                result["panel"]["can_dispatch"] = False
+        if run.read("study_report", run.iid):
+            result["research"] = workspace_study.audit(run)
+        if run.read("decision", run.iid):
+            workspace_history.verify_decision(run)
+        return result
+    choice = run.read("selection", run.iid)
+    validation = None
+    if run.run["phase"] != "FINALIZING":
+        decision = run.read("decision", run.iid)
+        if decision["action"] == "select":
+            winner = workspace_validation.selected(run)
+            result["selected_commit"] = winner["commit"]
+            if run.read("validation_dispatch", run.iid):
+                validation = workspace_validation.audit(run, winner)
+            elif run.run["phase"] != "VALIDATING":
+                raise IntegrityError("missing validation dispatch")
+        elif (
+            decision["action"] != "finish"
+            or run.run["phase"] != "COMPLETE"
+            or choice != workspace_history.selection(run)
+        ):
+            raise IntegrityError(
+                "development closure differs from the reviewed ranking"
+            )
+    return {
+        **result,
+        "commit": run.iteration["git_commit"],
+        "research": workspace_study.summary(run),
+        "selection": workspace_validation.selection(run, validation),
+        "validation": validation,
+    }
+
+
 def dispatch(args, ledger, pid):
     cmd = args.cmd
     rid = getattr(args, "run_id", None)
+    checked = None
+    if cmd in ("verify", "report", "index"):
+        run = workspace.Workspace(ledger, rid, pid)
+        if workspace_study.modeled(run):
+            checked = _verify_model(run)
+            if cmd == "verify":
+                return checked, 0
+    if cmd == "semantic" and not args.file:
+        from . import workspace_semantic
+
+        run = workspace.Workspace(ledger, rid, pid)
+        if "semantic" not in run.status()["next_actions"]:
+            raise ConflictError("no pending semantic review")
+        return workspace_semantic.packet(run), 0
     if cmd == "index":
         from . import workspace_index
 
-        return workspace_index.publish(workspace.Workspace(ledger, rid, pid)), 0
+        return workspace_index.publish(run), 0
     if cmd == "report":
         from . import workspace_feedback
 
-        run = workspace.Workspace(ledger, rid, pid)
         if run.read("inference_dispatch", run.iid):
             from . import release, workspace_inference
 
@@ -92,6 +161,16 @@ def dispatch(args, ledger, pid):
             from . import workspace_readonly
 
             report = workspace_readonly.report(run, args.finding, args.threads)
+        elif checked and not workspace_study.board_current(run):
+            if args.finding or args.threads:
+                raise ConflictError("no reviewed findings are available for this panel")
+            report = {
+                "status": run.run["status"],
+                "phase": run.run["phase"],
+                "panel": checked.get("panel"),
+                "semantic_review": checked.get("semantic_review"),
+                "scored_study": False,
+            }
         else:
             report = workspace_feedback.show(run, args.finding, args.threads)
         if args.open_index_path:
@@ -125,7 +204,6 @@ def dispatch(args, ledger, pid):
     if cmd == "verify":
         from . import release
 
-        run = workspace.Workspace(ledger, rid, pid)
         if run.config.mode == "research_only":
             from . import workspace_readonly
 
@@ -155,8 +233,6 @@ def dispatch(args, ledger, pid):
                 elif run.run["phase"] != "VALIDATING":
                     raise ConflictError("missing validation dispatch")
             elif selection:
-                from . import workspace_history
-
                 ranking = workspace_history.rank(
                     {
                         a["iteration"]: a["report"]
@@ -189,6 +265,8 @@ def dispatch(args, ledger, pid):
         "answer",
         "build",
         "study",
+        "panel",
+        "semantic",
         "validate",
         "feedback",
         "walkthrough",
@@ -213,6 +291,25 @@ def dispatch(args, ledger, pid):
         data = {"repair_drill": args.repair_drill}
     elif cmd == "study":
         data = {"retry_drill": args.retry_drill}
+    elif cmd == "panel":
+        data = {
+            key: getattr(args, key)
+            for key in (
+                "model",
+                "input_rate",
+                "output_rate",
+                "run_cap_usd",
+                "panel_cap_usd",
+                "approve",
+            )
+        } | {"request_id": request, "expected_revision": expected}
+    elif cmd == "semantic":
+        path = Path(args.file)
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
+            raise ValueError("expected a regular semantic review file of at most 1 MB")
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, dict) or "cmd" in data:
+            raise ValueError("expected semantic review object")
     elif cmd == "review":
         data = {
             k: getattr(args, k)
@@ -229,6 +326,8 @@ def dispatch(args, ledger, pid):
         # Keep the fingerprint of existing Phase 5 and 6A review requests.
         if args.direction is not None or args.protect:
             data.update(direction=args.direction, protect=args.protect)
+        if args.finding is not None or args.metric is not None:
+            data.update(finding=args.finding, metric=args.metric)
     elif cmd == "walkthrough":
         from . import workspace_presentation
 
@@ -242,7 +341,8 @@ def dispatch(args, ledger, pid):
     elif cmd == "cancel":
         data = {"reason": args.reason}
     digest = sha256(json_data([cmd, rid, expected, data]).encode()).hexdigest()
-    with ledger.lease(pid) as token:
+
+    def replay():
         cached = ledger.conn.execute(
             "SELECT * FROM cli_receipts WHERE id=?", (request,)
         ).fetchone()
@@ -253,14 +353,57 @@ def dispatch(args, ledger, pid):
             # Restore may have moved the private project to a new directory.
             response["artifact_paths"] = {"repository": str(ledger.root / "repository")}
             return response, cached["code"]
+
+    if cmd in ("pause", "cancel"):
+        # A participant can keep the project lease for minutes. Only queue a
+        # signal while an attempt is in flight, before its final checkpoint.
+        with ledger.transaction() as db:
+            if cached := replay():
+                return cached
+            run = workspace.Workspace(ledger, rid, pid)
+            if (
+                workspace_study.modeled(run)
+                and db.execute(
+                    """SELECT 1 FROM controller_leases l JOIN jobs j ON j.run=?
+                   WHERE l.project=? AND l.expires>? AND j.owner='participant'
+                   AND j.status='leased'""",
+                    (rid, pid, ledger.now()),
+                ).fetchone()
+            ):
+                if (
+                    run.run["revision"] != expected
+                    or run.run["status"] != "RUNNING"
+                    or run.stop_requested()
+                    or db.execute(
+                        "SELECT 1 FROM requests WHERE id=?", (request,)
+                    ).fetchone()
+                ):
+                    raise ConflictError(
+                        "expected a fresh control request for this running panel"
+                    )
+                run.request_stop(cmd, data, request, expected)
+                result = {**run.status(), "request_id": request, "queued": cmd}
+                db.execute(
+                    "INSERT INTO cli_receipts VALUES(?,?,?,?,?)",
+                    (request, rid, digest, json_data(result), 3),
+                )
+                return result, 3
+
+    with ledger.lease(pid) as token:
+        if cached := replay():
+            return cached
         if cmd == "start":
             rid = workspace.create(ledger, pid, token, request, data)
         run = workspace.Workspace(ledger, rid, pid, token)
-        if cmd != "start":
+        if cmd not in ("start", "panel"):
             run.command(cmd, data, request, expected)
         with heartbeat(run):
+            runtime = run.authorize_panel(data) if cmd == "panel" else None
             try:
-                run.drive()
+                if runtime is None:
+                    run.drive()
+                else:
+                    run.drive(runtime=runtime)
             except LeaseError:
                 raise
             except (

@@ -1,6 +1,7 @@
 """Revision decisions, verified lineage and development round selection."""
 
 from datetime import UTC, datetime
+from fractions import Fraction
 
 from . import contracts, evaluation
 from .adapters import penny_workspace as penny
@@ -93,10 +94,12 @@ def rank(candidates):
     }
 
 
-def _approval(c, data):
+def _approval(c, data, *, model=False):
     if c.iteration["number"] >= c.config.max_iterations:
         raise ConflictError("development round limit reached")
-    if data["change"] != "labels" or penny.edition(c.root, c.source_commit) != 1:
+    if not model and (
+        data["change"] != "labels" or penny.edition(c.root, c.source_commit) != 1
+    ):
         raise ConflictError("only the initial Penny labels revision is supported")
     state = c.read("feedback", c.iid)
     replies = [
@@ -110,7 +113,7 @@ def _approval(c, data):
     )
     if (
         not finding
-        or not finding["id"].endswith(".destination-missed")
+        or (not model and not finding["id"].endswith(".destination-missed"))
         or reply["response"] not in {"accept", "adapt"}
         or not reply["proposal"]
         or reply["protected_impact"]
@@ -127,7 +130,7 @@ def _approval(c, data):
             "revision requires an answered discovery brief on this build"
         )
     return {
-        "change": "labels",
+        "change": data["change"],
         "disposition": reply,
         "acceptance_check": finding["acceptance_check"],
     }
@@ -143,6 +146,184 @@ def choices(c, constraints):
     if c.iteration["number"] >= c.config.max_iterations:
         return {}
     return available_directions(penny.edition(c.root, c.source_commit), constraints)
+
+
+def _model_revision(c, data, constraints):
+    """Pin a bounded proposal and a measurable check to this round's actual evidence."""
+    change = data["change"] or data.get("direction")
+    options = choices(c, constraints)
+    if change not in options:
+        raise ConflictError(
+            "change conflicts with protections, current edition or round limit"
+        )
+    if data["thread"] and data.get("finding"):
+        raise ConflictError("choose a submitted thread or a finding")
+    if data["thread"]:
+        disposition = _approval(c, data, model=True)["disposition"]
+    else:
+        disposition = {
+            "actor": "operator on behalf of designer",
+            "response": "adapt",
+            "finding_ref": data.get("finding"),
+            "rationale": data["reason"].strip(),
+            "proposal": options[change],
+        }
+    report = c.read("study_report", c.iid)
+    metric = data.get("metric")
+    check = ""
+    if ref := disposition["finding_ref"]:
+        finding = next((f for f in c.read("findings", c.iid) if f["id"] == ref), None)
+        if (
+            not finding
+            or finding["build_ref"] != report["build_ref"]
+            or not finding["evidence"]
+        ):
+            raise ConflictError("choose a finding from this measured build")
+        check = finding["acceptance_check"] + " "
+        check += "Reduce the affected share and "
+        # Scenario IDs and detour screen keys can both contain periods.
+        signal = ref.rsplit(".", 1)[-1]
+        required_metric = {
+            "destination-missed": "discovery",
+            "outcome-unverified": "completion",
+            "prototype-defect": "completion",
+            "comprehension": "comprehension",
+            "clarity": "clarity",
+            "continuation": "trust",
+            "efficiency": "efficiency",
+            "backtracking": "efficiency",
+        }.get(signal, "discovery" if ".detour-" in ref else "completion")
+        if metric and metric != required_metric:
+            raise ConflictError(
+                "metric must match the selected finding's acceptance check"
+            )
+        metric = required_metric
+    observed = report["scores"]["overall"]["metrics"].get(metric)
+    if not observed or observed["score"] is None or metric == "accessibility":
+        raise ConflictError("identify a measured participant finding, thread or metric")
+    goal = "maintain full credit for" if observed["score"] == 100 else "improve"
+    if not check:
+        goal = goal.capitalize()
+    target = ""
+    if metric in ("comprehension", "completion"):
+        targets = c.study.rubric.thresholds or c.config.targets
+        target = (
+            f" Meet the locked {metric} threshold of {getattr(targets, metric):g}%."
+        )
+    return {
+        "change": change,
+        "directive": options[change],
+        "disposition": disposition,
+        "metric": metric,
+        "acceptance_check": check
+        + f"{goal} {metric} on a complete, comparable development panel.{target}",
+    }
+
+
+def review_receipt(data, request, expected):
+    if not request or expected is None:
+        raise ConflictError("model review requires a revision-fenced human command")
+    return {"request_id": request, "expected_revision": expected, "inputs": data}
+
+
+def verify_review(c, receipt, decision):
+    if not receipt:
+        raise IntegrityError("missing human review receipt")
+    data = receipt["inputs"]
+    try:
+        saved = c.ledger.request_receipt(
+            receipt["request_id"],
+            run_id=c.rid,
+            project_id=c.pid,
+            expected_revision=receipt["expected_revision"],
+            actor="human",
+            reason="review",
+            inputs={"cmd": "review", **data},
+        )
+    except ConflictError as exc:
+        raise IntegrityError("review differs from the human command") from exc
+    if (
+        saved != {"run_id": c.rid, "revision": receipt["expected_revision"] + 1}
+        or decision.actor != "human"
+        or decision.action != data["action"]
+        or decision.target != data["target"]
+        or decision.target_revision != data["target_revision"]
+        or decision.rationale != data["reason"].strip()
+        or decision.direction_ref
+        != (data["change"] or data["candidate"] or data.get("direction"))
+    ):
+        raise IntegrityError("decision differs from the human review command")
+    return data
+
+
+def _review_inputs(c, data, constraints, receipt):
+    revision = (
+        _model_revision(c, data, constraints)
+        if data["action"] in REVISION_ACTIONS
+        else {}
+    )
+    return {
+        **revision,
+        "human_review": receipt,
+        "report_ref": c.doc("study_report")["id"],
+        "findings_ref": c.doc("findings")["id"],
+        "board_ref": c.doc("board")["id"],
+    }
+
+
+def verify_decision(c):
+    decision = contracts.ReviewDecision.model_validate(c.read("decision", c.iid))
+    plan = c.read("review_plan", c.iid)
+    receipt = plan.get("human_review")
+    data = verify_review(c, receipt, decision)
+    constraints = sorted(set(protected(c)) | set(data.get("protect", [])))
+    ranking = ranking_for_review(c)
+    if (
+        decision.constraints != constraints
+        or decision.target != c.doc("feedback")["id"]
+        or decision.target_revision != c.doc("feedback")["rev"]
+        or plan
+        != {
+            **_review_inputs(c, data, constraints, receipt),
+            "ranking": ranking,
+            "constraints": constraints,
+        }
+        or (
+            decision.action == "select"
+            and (
+                not ranking["eligible"]
+                or ranking["candidate"] != decision.direction_ref
+            )
+        )
+    ):
+        raise IntegrityError(
+            "decision no longer matches the reviewed development evidence"
+        )
+
+
+def audit_archives(c):
+    """Rebuild each frozen model score with only its own development evidence."""
+    from . import workspace_archive, workspace_study
+    from .workspace import ArchivedStudy
+
+    for row in c.db.execute(
+        "SELECT * FROM iterations WHERE run=? AND state='frozen' ORDER BY number",
+        (c.rid,),
+    ):
+        archived = ArchivedStudy(c, row)
+        scene = workspace_archive.load(c.ledger, row["id"])
+        for key in (
+            "study_report",
+            "feedback",
+            "findings",
+            "decision",
+            "review_plan",
+            "board",
+        ):
+            if archived.doc(key)["id"] != scene["refs"][key]:
+                raise IntegrityError("review input changed after archive publication")
+        workspace_study.audit(archived)
+        verify_decision(archived)
 
 
 def _record(
@@ -183,7 +364,7 @@ def ranking_for_review(c):
     return rank(candidates)
 
 
-def decide(c, data):
+def decide(c, data, *, request=None, expected=None):
     review = c.doc("feedback")
     action = data.get("action")
     if action not in DIRECTION_ACTIONS and (
@@ -207,7 +388,26 @@ def decide(c, data):
         raise ValueError("use redirect to add protected constraints")
     constraints = sorted(set(protected(c)) | set(data.get("protect", [])))
     plan = {}
-    if action in DIRECTION_ACTIONS:
+    from . import workspace_study
+
+    if workspace_study.modeled(c):
+        from . import workspace_panel
+
+        if action != "finish" and not workspace_panel.can_fund(c):
+            raise ConflictError(
+                "unresolved charges or exhausted run cap prevent another panel"
+            )
+        if action in DIRECTION_ACTIONS or (
+            action not in REVISION_ACTIONS and ("metric" in data or "finding" in data)
+        ):
+            raise ConflictError(
+                "only a supervised revision may specify a finding or metric"
+            )
+        audit_archives(c)
+        plan = _review_inputs(
+            c, data, constraints, review_receipt(data, request, expected)
+        )
+    elif action in DIRECTION_ACTIONS:
         if c.config.mode != "creative_director":
             raise ConflictError("direction decisions require creative_director mode")
         from . import workspace_directions
@@ -248,9 +448,30 @@ def decide(c, data):
     )
 
 
+def selection(c):
+    decision = c.read("decision", c.iid)
+    ranking = c.read("review_plan", c.iid)["ranking"]
+    return {
+        **ranking,
+        "outcome": "awaiting validation"
+        if decision["action"] == "select"
+        else (
+            "finished without validation"
+            if ranking["eligible"]
+            else "below target"
+            if ranking["candidate"]
+            else "unranked"
+        ),
+        "decision_ref": c.doc("decision")["id"],
+    }
+
+
 def finalize(c):
+    from . import workspace_study
     from .workspace_archive import freeze
 
+    if workspace_study.modeled(c):
+        verify_decision(c)
     archive = freeze(c)
     plan = archive["review_plan"]
     action = archive["decision"]["action"]
@@ -281,19 +502,7 @@ def finalize(c):
             "selection",
             c.iid,
             "controller",
-            {
-                **ranking,
-                "outcome": "awaiting validation"
-                if selected
-                else (
-                    "finished without validation"
-                    if ranking["eligible"]
-                    else "below target"
-                    if ranking["candidate"]
-                    else "unranked"
-                ),
-                "decision_ref": archive["refs"]["decision"],
-            },
+            selection(c),
         )
         if not selected:
             from .integrity import Evidence
@@ -330,9 +539,13 @@ def materialize(c):
 
         workspace_directions.verify(c, parent)
     source = penny.revise(c.root, archive["candidate_commit"], c.iid, change)
+    return _revision(archive, plan, change, source)
+
+
+def _revision(archive, plan, change, source):
     feedback = archive["feedback"]
     return {
-        "parent": parent,
+        "parent": archive["iteration"],
         "parent_commit": archive["commit"],
         "source_commit": source,
         "change": change,
@@ -347,20 +560,71 @@ def materialize(c):
             t["thread_id"] for t in feedback["threads"] if t["status"] == "open"
         ],
         "deferred": [d for d in feedback["dispositions"] if d["response"] == "defer"],
-        "baseline": archive["report"]["scores"]["overall"]["metrics"]["discovery"],
+        **({"metric": plan["metric"]} if "metric" in plan else {}),
+        "baseline": archive["report"]["scores"]["overall"]["metrics"][
+            plan.get("metric", "discovery")
+        ],
         "disposition": plan.get("disposition"),
         "acceptance_check": plan.get("acceptance_check"),
     }
+
+
+def verify_revision(c):
+    """Rebind the child directive, constraints and baseline to its frozen parent."""
+    from .workspace_archive import load
+
+    if not c.iteration["parent"]:
+        if c.read("revision", c.iid):
+            raise IntegrityError("unbound model revision")
+        return
+    parent = load(c.ledger, c.iteration["parent"])
+    plan = parent["review_plan"]
+    change = plan.get("change")
+    if (
+        parent["run_id"] != c.rid
+        or parent["commit"] != c.iteration["base_commit"]
+        or parent["decision"]["action"] not in ("continue", "redirect")
+        or penny.DIRECTIONS.get(change) != penny.edition(c.root, c.source_commit)
+        or _revision(parent, plan, change, c.source_commit) != c.read("revision", c.iid)
+    ):
+        raise IntegrityError("model retest differs from the reviewed child directive")
 
 
 def retest(c, report):
     revision = c.read("revision", c.iid)
     if not revision or not revision["disposition"]:
         return None
+    observed = report.scores.overall.metrics[revision.get("metric", "discovery")]
+    comparable = report.comparisons["parent"].comparable
+    outcome = {}
+    if "metric" in revision:
+        baseline = evaluation.Metric.model_validate(revision["baseline"]).exact_score
+        score = observed.exact_score
+        accepted = None
+        if comparable and report.scores.overall.coverage_complete and score is not None:
+            accepted = score > baseline or score == baseline == 100
+            if revision["metric"] in ("comprehension", "completion"):
+                targets = c.study.rubric.thresholds or c.config.targets
+                minimum = Fraction(str(getattr(targets, revision["metric"])))
+                accepted = accepted and score >= minimum
+            if ref := revision["disposition"]["finding_ref"]:
+                prior = next(
+                    f for f in c.read("findings", revision["parent"]) if f["id"] == ref
+                )
+                current = next((f for f in report.findings if f.id == ref), None)
+                if current:
+                    accepted = (
+                        accepted
+                        and current.affected * prior["eligible"]
+                        < prior["affected"] * current.eligible
+                    )
+                outcome["finding_recurred"] = current is not None
+        outcome["accepted"] = accepted
     return {
         **revision,
+        **outcome,
         "child": c.iid,
         "child_commit": report.build_ref,
-        "observed": report.scores.overall.metrics["discovery"].model_dump(mode="json"),
-        "comparable": report.comparisons["parent"].comparable,
+        "observed": observed.model_dump(mode="json"),
+        "comparable": comparable,
     }
