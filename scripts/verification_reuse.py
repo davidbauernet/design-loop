@@ -8,25 +8,99 @@ import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlencode
 
 WORKFLOW = ".github/workflows/sandbox-verification.yml"
 SUITES = ("core", "autonomous", "creative_director", "research_only", "supervised")
 MAX_AGE = timedelta(hours=24)
+RUNSON_LABELS = (
+    "cpu=2",
+    "ram=8",
+    "family=m7i-flex.large",
+    "image=ubuntu24-full-x64",
+    "spot=false",
+    "volume=40gb:gp3:125:3000",
+    "ssh=false",
+)
+RUNSON_NAME = re.compile(r"runs-on--(i-[0-9a-f]{17})--[0-9a-f]{8}-[0-9a-f]")
+INSTANCE_DATA = Path("/run/cloud-init/instance-data.json")
+
+
+def runson_image(name):
+    """Bind the runner to its local EC2 boot record without contacting IMDS."""
+    match = RUNSON_NAME.fullmatch(name)
+    if not match:
+        return ""
+    try:
+        instance = json.loads(INSTANCE_DATA.read_text())["v1"]
+        if (
+            instance["instance_id"] != match[1]
+            or instance["cloud_name"] != "aws"
+            or instance["region"] != "us-east-2"
+            or instance["distro"] != "ubuntu"
+            or instance["distro_version"] != "24.04"
+        ):
+            return ""
+        # New cloud-init versions redact ds in the public cache. Request
+        # only the AMI ID, never the instance document or user data.
+        ami = subprocess.check_output(
+            ["sudo", "-n", "/usr/bin/cloud-init", "query", "ds.meta_data.ami_id"],
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return ""
+    return ami if re.fullmatch(r"ami-[0-9a-f]{17}", ami) else ""
 
 
 def fingerprint(tree, env, kernel):
     """The tree covers the workflow, scripts, lockfiles and the proposed merge."""
+    provider = env.get("RUNNER_ENVIRONMENT")
+    if (
+        not re.fullmatch("[0-9a-f]{40}", tree)
+        or not kernel
+        or provider not in ("github-hosted", "self-hosted")
+        or env.get("RUNNER_OS") != "Linux"
+        or env.get("RUNNER_ARCH") != "X64"
+        or env.get("ImageOS") != "ubuntu24"
+        or not env.get("ImageVersion")
+    ):
+        return ""
     fields = [
         tree,
-        env.get("ImageOS"),
-        env.get("ImageVersion"),
-        env.get("RUNNER_ARCH"),
+        provider,
+        env["RUNNER_OS"],
+        env["RUNNER_ARCH"],
         kernel,
+        env["ImageOS"],
+        env["ImageVersion"],
     ]
-    if not all(fields) or not re.fullmatch("[0-9a-f]{40}", tree):
-        return ""
+    if provider == "self-hosted":
+        ami = runson_image(env.get("RUNNER_NAME", ""))
+        if not ami:
+            return ""
+        fields.extend([ami, RUNSON_LABELS])
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def matches_runner(job, provider, run_id, suite):
+    """Check GitHub's assigned runner and requested labels for this exact job."""
+    if provider == "github-hosted":
+        return (
+            job.get("labels") == ["ubuntu-24.04"]
+            and job.get("runner_group_name") == "GitHub Actions"
+            and job.get("runner_group_id") == 0
+        )
+    labels = [f"runs-on={run_id}-{suite}", *RUNSON_LABELS]
+    return (
+        provider == "self-hosted"
+        and job.get("runner_group_name") == "Default"
+        and job.get("runner_group_id") == 1
+        and RUNSON_NAME.fullmatch(job.get("runner_name") or "") is not None
+        and sorted(job.get("labels") or []) == sorted(labels)
+    )
 
 
 def api(path):
@@ -38,8 +112,13 @@ def api(path):
     return json.loads(data)
 
 
-def complete(run_id, key, jobs, get):
+def complete(run_id, key, jobs, get, provider):
     """Verify the actual suite jobs and each runner's diagnostic fingerprint."""
+    instances = set()
+    if provider == "self-hosted":
+        # The gate has already passed matches_runner. Every suite must
+        # have used its own ephemeral EC2 instance as well.
+        instances.add(RUNSON_NAME.fullmatch(jobs["verify"]["runner_name"])[1])
     artifacts = {
         item["name"]
         for item in get(f"actions/runs/{run_id}/artifacts")["artifacts"]
@@ -47,8 +126,15 @@ def complete(run_id, key, jobs, get):
     }
     for suite in SUITES:
         job = jobs.get(f"checks ({suite})", {})
-        if job.get("conclusion") != "success" or job.get("labels") != ["ubuntu-24.04"]:
+        if job.get("conclusion") != "success" or not matches_runner(
+            job, provider, run_id, suite
+        ):
             return False
+        if provider == "self-hosted":
+            instance = RUNSON_NAME.fullmatch(job["runner_name"])[1]
+            if instance in instances:
+                return False
+            instances.add(instance)
         if not any(
             step["name"] == "Verify the sandbox suite"
             and step["conclusion"] == "success"
@@ -60,9 +146,9 @@ def complete(run_id, key, jobs, get):
     return True
 
 
-def lookup(tree, key, repository, current, now, get=api):
+def lookup(tree, key, repository, current, now, provider, get=api):
     """A missing or ambiguous result costs a fresh run, never a false pass."""
-    if not key:
+    if not re.fullmatch("[0-9a-f]{64}", key):
         return None
     cutoff = now - MAX_AGE
     query = urlencode(
@@ -106,9 +192,26 @@ def lookup(tree, key, repository, current, now, get=api):
             or run["run_attempt"] != 1
         ):
             return None
-        jobs = {job["name"]: job for job in get(f"actions/runs/{run_id}/jobs")["jobs"]}
+        # An ineligible same-tree success cannot establish complete Flex
+        # evidence. Require fresh checks instead of falling back to an older run.
+        if provider == "self-hosted" and (
+            repository != "davidbauernet/design-loop"
+            or run["actor"]["login"] != "davidbauernet"
+            or run["triggering_actor"]["login"] != "davidbauernet"
+            or (
+                run["event"] == "workflow_dispatch"
+                and run["head_branch"] not in ("main", "phase-7c-runson-flex")
+            )
+        ):
+            return None
+        records = get(f"actions/runs/{run_id}/jobs")["jobs"]
+        jobs = {job["name"]: job for job in records}
+        if len(jobs) != len(records):
+            return None
         gate = jobs.get("verify", {})
-        if gate.get("conclusion") != "success":
+        if gate.get("conclusion") != "success" or not matches_runner(
+            gate, provider, run_id, "control"
+        ):
             return None
         # Never chain a reused result. Keep looking for the original full run.
         passed = {
@@ -118,7 +221,7 @@ def lookup(tree, key, repository, current, now, get=api):
             continue
         if "Require all sandbox suites to pass" not in passed:
             return None
-        return run_id if complete(run_id, key, jobs, get) else None
+        return run_id if complete(run_id, key, jobs, get, provider) else None
     return None
 
 
@@ -137,6 +240,7 @@ def main():
             os.environ["GITHUB_REPOSITORY"],
             int(os.environ["GITHUB_RUN_ID"]),
             datetime.now(UTC),
+            os.environ["RUNNER_ENVIRONMENT"],
         )
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         print("Verification history unavailable. Running all suites.")

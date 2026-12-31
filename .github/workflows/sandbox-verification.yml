@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/sandbox-verification.yml
       - scripts/verify-sandbox.sh
+      - scripts/verify_metadata_filter.py
       - scripts/verify-development.sh
       - scripts/verification_reuse.py
       - scripts/phase3.py
@@ -31,10 +32,15 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Development, integration, full sandbox, authentication, one billable participant, or offline replay
+        description: Provisioning smoke, development, integration, full sandbox, authentication, one billable participant, or offline replay
         type: choice
         default: sandbox
-        options: [sandbox, development, integration, fireworks-auth, fireworks-session, replay]
+        options: [sandbox, smoke, development, integration, fireworks-auth, fireworks-session, replay]
+      runner:
+        description: Flex requires the owner on main or phase-7c-runson-flex. Select github for hosted checks.
+        type: choice
+        default: runson
+        options: [runson, github]
       evidence_run:
         description: Source Actions run ID for offline replay only
         type: string
@@ -58,6 +64,84 @@ permissions:
   contents: read
 
 jobs:
+  # Actions compares strings without regard to case. Check the exact ref on
+  # a hosted runner before any manual dispatch can request a Flex instance.
+  flex_ref:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.runner == 'runson' &&
+      contains(fromJSON('["smoke","development","integration","sandbox"]'), inputs.operation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require an approved Flex branch
+        shell: bash
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/phase-7c-runson-flex) ;;
+            *) echo "Flex requires main or phase-7c-runson-flex (case-sensitive)." >&2; exit 1 ;;
+          esac
+
+  # Flex accepts labels supplied by workflow authors. Enforce fork approval
+  # outside this file too. The shared selector keeps reuse and checks on
+  # matching images and leaves all Fireworks paths on GitHub-hosted runners.
+  smoke:
+    needs: flex_ref
+    if: >-
+      !cancelled() && needs.flex_ref.result != 'failure' &&
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'smoke'
+    runs-on: &sandbox-runner >-
+      ${{ github.repository == 'davidbauernet/design-loop' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+          ((github.event_name == 'workflow_dispatch' && inputs.runner == 'runson' &&
+            needs.flex_ref.result == 'success') ||
+           ((!vars.SANDBOX_RUNNER || vars.SANDBOX_RUNNER == 'runson') &&
+            (github.event_name == 'push' ||
+             (github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.event.pull_request.author_association == 'OWNER')))) &&
+          fromJSON(format('["runs-on={0}-{1}","cpu=2","ram=8","family=m7i-flex.large","image=ubuntu24-full-x64","spot=false","volume=40gb:gp3:125:3000","ssh=false"]',
+                          github.run_id, matrix.suite || 'control')) ||
+          'ubuntu-24.04' }}
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Check runner provisioning without repository code
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.runner }}
+        run: |
+          set -euo pipefail
+          printf 'runner=%s environment=%s image=%s version=%s kernel=%s\n' \
+            "$RUNNER_NAME" "$RUNNER_ENVIRONMENT" "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$(uname -r)"
+          nproc
+          free -h
+          df -h /
+          if [[ "$REQUESTED" == runson ]]; then
+            [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]
+            # Inspect only public, locally cached image metadata. Never query IMDS.
+            if [[ -r /run/cloud-init/instance-data.json ]]; then
+              jq '.v1 | {cloud_name, region, distro, distro_version}' /run/cloud-init/instance-data.json
+            fi
+            ami=$(sudo -n /usr/bin/cloud-init query ds.meta_data.ami_id 2>/dev/null || true)
+            if [[ "$ami" =~ ^ami-[0-9a-f]{17}$ ]]; then
+              echo "ami=$ami"
+            else
+              echo "AMI unavailable for reuse"
+            fi
+          else
+            [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          fi
+          source /etc/os-release
+          [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(uname -m)" == x86_64 ]]
+          [[ "$EUID" != 0 && -d /run/systemd/system ]]
+          sudo -n true
+          [[ "$(cat /sys/module/apparmor/parameters/enabled)" == Y ]]
+          [[ "$(stat -fc %T /sys/fs/cgroup)" == cgroup2fs ]]
+          for controller in cpu memory pids; do
+            grep -qw "$controller" /sys/fs/cgroup/cgroup.controllers
+          done
+
   replay:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.operation == 'replay' &&
@@ -168,11 +252,12 @@ jobs:
         run: python3 -I src/design_loop/adapters/fireworks_auth.py
 
   reuse:
+    needs: flex_ref
     if: >-
-      github.run_attempt == '1' &&
+      !cancelled() && github.run_attempt == '1' &&
       (github.event_name == 'push' ||
        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
-    runs-on: ubuntu-24.04
+    runs-on: *sandbox-runner
     timeout-minutes: 3
     permissions:
       contents: read
@@ -194,16 +279,16 @@ jobs:
         run: python3 -I scripts/verification_reuse.py
 
   checks:
-    needs: reuse
+    needs: [flex_ref, reuse]
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.flex_ref.result != 'failure' &&
       (github.event_name != 'workflow_dispatch' &&
         (github.run_attempt != '1' || needs.reuse.result != 'success' || !needs.reuse.outputs.source) ||
        inputs.operation == 'development' || inputs.operation == 'integration' ||
        inputs.operation == 'sandbox' ||
        (inputs.operation == 'fireworks-session' && github.ref == 'refs/heads/phase7-inference' &&
         github.run_attempt == '1' && inputs.approval == 'BILL ONE SESSION'))
-    runs-on: ubuntu-24.04
+    runs-on: *sandbox-runner
     # Only explicit, nonbillable dispatches can select a shorter test suite.
     strategy:
       fail-fast: false
@@ -216,6 +301,11 @@ jobs:
           ) }}
     timeout-minutes: 55
     steps:
+      - name: Reject an ineligible Flex dispatch before checkout
+        if: github.event_name == 'workflow_dispatch' && inputs.runner == 'runson' && inputs.operation != 'fireworks-session'
+        run: |
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          [[ "$RUNNER_NAME" =~ ^runs-on--i-[0-9a-f]{17}-- ]]
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -227,7 +317,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
 
-      - name: Identify the checked-out tree and hosted runner image
+      - name: Identify the checked-out tree and runner image
         id: fingerprint
         if: matrix.suite != 'development'
         run: python3 -I scripts/verification_reuse.py fingerprint >> "$GITHUB_OUTPUT"
@@ -249,7 +339,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends apparmor bubblewrap util-linux
           npm ci --prefix templates/react
           npm ci --prefix browser
-          (cd browser && npx --no-install playwright install chromium)
+          (cd browser && PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" npx --no-install playwright install chromium)
 
       - name: Install the dedicated Bubblewrap launcher and AppArmor profile
         if: matrix.suite != 'development'
@@ -275,9 +365,13 @@ jobs:
           mkdir -p test-results/phase1
           # Only the service manager provisions the subtree. All repository
           # code in the service runs as the unprivileged checkout owner.
+          # Also deny the host metadata endpoints to the whole service,
+          # including Chromium and the controller outside Bubblewrap.
+          # The third address is a loopback canary for the same filter.
           sudo systemd-run --wait --pipe --collect --quiet \
             --uid="$(id -u)" --gid="$(id -g)" \
             --property=Delegate="cpu memory pids" \
+            --property=IPAddressDeny="169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32" \
             --property=NoNewPrivileges=yes \
             --property=RuntimeMaxSec=2850 \
             --working-directory="$GITHUB_WORKSPACE" \
@@ -311,12 +405,12 @@ jobs:
   # Keep a single required check for the entire matrix. Reduced tiers never
   # certify a commit and a failure in any mode blocks the participant.
   verify:
-    needs: [reuse, checks]
+    needs: [flex_ref, reuse, checks]
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.flex_ref.result != 'failure' &&
       (github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
        (inputs.operation == 'fireworks-session' && needs.checks.result != 'skipped'))
-    runs-on: ubuntu-24.04
+    runs-on: *sandbox-runner
     timeout-minutes: 3
     permissions: {}
     steps:

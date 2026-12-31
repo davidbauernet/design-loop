@@ -27,6 +27,72 @@ createRoot(document.getElementById("tc-root")!).render(
 """
 
 
+@pytest.mark.parametrize(
+    "pinned,encoder,version,cached,success",
+    [
+        (True, "playwright", "141.0.7390.37", "working", True),
+        (False, "playwright", "141.0.7390.37", "working", False),
+        (True, "system", "141.0.7390.37", "working", False),
+        (True, "playwright", "156.0.8078.79", "working", False),
+        (True, "playwright", "141.0.7390.37", "missing", False),
+        (True, "playwright", "141.0.7390.37", "broken", False),
+        (True, "playwright", "141.0.7390.37", "not-executable", False),
+    ],
+)
+def test_service_requires_playwright_browser_and_encoder(
+    tmp_path, pinned, encoder, version, cached, success
+):
+    if not shutil.which("node"):
+        pytest.skip("browser preflight requires Node")
+    script = (ROOT / "scripts/verify-sandbox.sh").read_text()
+    start = script.index("export PLAYWRIGHT_BROWSERS_PATH=")
+    probe = script[start : script.index("out=test-results/phase1")]
+    package = tmp_path / "browser/node_modules/playwright-core"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text("{}")
+    (package / "browsers.json").write_text(
+        json.dumps(
+            {
+                "browsers": [
+                    {
+                        "name": "chromium",
+                        "browserVersion": "141.0.7390.37",
+                        "revision": "1194",
+                    },
+                    {"name": "ffmpeg", "revision": "1011"},
+                ]
+            }
+        )
+    )
+    shutil.copyfile(ROOT / "browser/engine.mjs", tmp_path / "browser/engine.mjs")
+    cache = tmp_path / ".cache/ms-playwright"
+    (cache / "chromium-1194").mkdir(parents=True)
+    binary = cache / "ffmpeg-1011/ffmpeg-linux"
+    binary.parent.mkdir()
+    if cached != "missing":
+        cmd = "exit 1" if cached == "broken" else "echo 'ffmpeg version fixture'"
+        binary.write_text("#!/bin/sh\n" + cmd + "\n")
+        if cached != "not-executable":
+            binary.chmod(0o755)
+    receipt = json.dumps(
+        {"pinned": pinned, "video_encoder": encoder, "chromium": version}
+    )
+    (tmp_path / "browser/runtime.mjs").write_text(
+        "export async function launchBrowser() {"
+        "  return { browser: { close() {} }, environment: " + receipt + " };"
+        "}"
+    )
+    result = subprocess.run(
+        ["bash", "-ec", probe],
+        cwd=tmp_path,
+        env={**os.environ, "HOME": str(tmp_path)},
+        check=False,
+        capture_output=True,
+        timeout=10,
+    )
+    assert (result.returncode == 0) == success, result.stderr
+
+
 @pytest.mark.skipif(
     os.environ.get("DESIGN_LOOP_CANVAS_E2E") != "1",
     reason="enable the browser smoke with DESIGN_LOOP_CANVAS_E2E=1",

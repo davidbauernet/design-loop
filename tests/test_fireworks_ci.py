@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from design_loop.adapters import fireworks_auth as auth
+from scripts import verify_metadata_filter as metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "phase7-inference"
@@ -137,12 +138,14 @@ def test_phase7_push_runs_offline_checks_only():
     assert set(jobs) == {
         "authenticate",
         "checks",
+        "flex_ref",
         "verify",
         "participant",
         "replay",
         "reuse",
+        "smoke",
     }
-    for job in ("checks", "verify", "replay", "reuse"):
+    for job in ("checks", "verify", "replay", "reuse", "smoke", "flex_ref"):
         assert "environment" not in jobs[job]
         assert "id-token" not in jobs[job].get("permissions", {})
     for name in ("authenticate", "participant"):
@@ -155,6 +158,83 @@ def test_phase7_push_runs_offline_checks_only():
     assert script.index("phase45.py --prepare") < script.index("phase4.py --phase3")
     for name in ("phase5.py", "phase6a.py", "phase6.py", "test_workspace_inference.py"):
         assert name in script
+
+
+def test_flex_defaults_to_owner_checks_and_stays_outside_fireworks():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
+    )
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    assert inputs["runner"]["options"] == ["runson", "github"]
+    assert inputs["runner"]["default"] == "runson"
+    jobs = workflow["jobs"]
+    smoke = jobs["smoke"]
+    assert smoke["permissions"] == {}
+    assert (
+        "github.event_name == 'workflow_dispatch' && inputs.operation == 'smoke'"
+        in smoke["if"]
+    )
+    assert all("uses" not in step for step in smoke["steps"])
+    for name in ("participant", "authenticate", "replay"):
+        assert jobs[name]["runs-on"] == "ubuntu-24.04"
+    selector = smoke["runs-on"]
+    for name in ("checks", "verify", "reuse"):
+        assert jobs[name]["runs-on"] == selector
+    assert "github.repository == 'davidbauernet/design-loop'" in selector
+    assert (
+        "github.event_name == 'workflow_dispatch' && inputs.runner == 'runson'"
+        in selector
+    )
+    assert "needs.flex_ref.result == 'success'" in selector
+    assert "github.ref" not in selector
+    for name in ("smoke", "reuse", "checks", "verify"):
+        assert "flex_ref" in jobs[name]["needs"]
+        # A skipped ref check must still allow automatic and hosted jobs.
+        assert "!cancelled()" in jobs[name]["if"]
+    assert "fireworks" not in selector
+    assert "(!vars.SANDBOX_RUNNER || vars.SANDBOX_RUNNER == 'runson')" in selector
+    assert "github.event_name == 'push'" in selector
+    assert "github.event_name == 'pull_request'" in selector
+    assert "github.actor == github.repository_owner" in selector
+    assert "github.triggering_actor == github.repository_owner" in selector
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository" in selector
+    )
+    assert "github.event.pull_request.author_association == 'OWNER'" in selector
+    assert selector.endswith("'ubuntu-24.04' }}")
+
+
+@pytest.mark.parametrize(
+    "ref,approved",
+    [
+        ("refs/heads/main", True),
+        ("refs/heads/phase-7c-runson-flex", True),
+        ("refs/heads/Main", False),
+        ("refs/heads/MAIN", False),
+        ("refs/heads/phase-7C-runson-flex", False),
+        ("refs/heads/main/feature", False),
+        ("refs/tags/main", False),
+        ("refs/pull/4/merge", False),
+    ],
+)
+def test_manual_flex_requires_exact_branch_before_provisioning(ref, approved):
+    jobs = yaml.safe_load(
+        (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
+    )["jobs"]
+    guard = jobs["flex_ref"]
+    assert guard["runs-on"] == "ubuntu-24.04"
+    assert guard["permissions"] == {}
+    assert (
+        "github.event_name == 'workflow_dispatch' && inputs.runner == 'runson'"
+        in guard["if"]
+    )
+    assert '["smoke","development","integration","sandbox"]' in guard["if"]
+    (step,) = guard["steps"]
+    assert step["shell"] == "bash"
+    result = subprocess.run(
+        ["bash", "-ec", step["run"]], env={"GITHUB_REF": ref}, check=False
+    )
+    assert (result.returncode == 0) == approved
 
 
 def test_sandbox_launcher_does_not_depend_on_runner_sysctl():
@@ -190,6 +270,116 @@ sudo() {
     assert "stat -c '%u:%g:%a'" in script
     assert '--setenv="PATH=$PATH"' in service
     assert "--property=NoNewPrivileges=yes" in service
+    assert (
+        '--property=IPAddressDeny="169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32"'
+        in service
+    )
+    probe = 'python3 -I scripts/verify_metadata_filter.py "${relative##*/}"'
+    assert script.index(probe) < script.index("await launchBrowser()")
+
+
+@pytest.mark.parametrize(
+    "deny,allow,control,canary,passes",
+    [
+        ("169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32", "", True, False, True),
+        ("169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32", "", True, True, False),
+        ("169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32", "", False, False, False),
+        (
+            "169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32",
+            "0.0.0.0/0",
+            True,
+            False,
+            False,
+        ),
+        ("169.254.169.254/32 127.0.0.2/32", "", True, False, False),
+        ("fd00:ec2::254/128 127.0.0.2/32", "", True, False, False),
+        ("169.254.169.254/32 fd00:ec2::254/128", "", True, False, False),
+    ],
+)
+def test_service_requires_active_metadata_filter(
+    monkeypatch, deny, allow, control, canary, passes
+):
+    def show(command, **kwargs):
+        if command[-1] == "run-test.service":
+            return f"IPAddressAllow={allow}\nIPAddressDeny={deny}\nSlice=system.slice\n"
+        assert command[-1] in ("system.slice", "-.slice")
+        return "IPAddressAllow=\nSlice=-.slice\n"
+
+    monkeypatch.setattr(metadata.subprocess, "check_output", show)
+    monkeypatch.setattr(
+        metadata, "reachable", {"127.0.0.1": control, "127.0.0.2": canary}.__getitem__
+    )
+    if passes:
+        metadata.verify("run-test.service")
+    else:
+        with pytest.raises(RuntimeError):
+            metadata.verify("run-test.service")
+
+
+@pytest.mark.parametrize(
+    "unit,allow,passes",
+    [
+        ("ci-test.slice", "169.254.169.254/32", False),
+        ("ci.slice", "192.0.2.0/24 169.254.0.0/16", False),
+        ("-.slice", "fd00:ec2::254/128", False),
+        ("-.slice", "fd00::/8", False),
+        ("-.slice", "127.0.0.0/8", False),
+        ("-.slice", "192.0.2.0/24 2001:db8::/32", True),
+    ],
+)
+def test_service_checks_inherited_allows_before_canary(
+    monkeypatch, unit, allow, passes
+):
+    parents = {
+        "run-test.service": "ci-test.slice",
+        "ci-test.slice": "ci.slice",
+        "ci.slice": "-.slice",
+        "-.slice": "",
+    }
+    visited = []
+
+    def show(command, **kwargs):
+        assert command[-2] == "--"
+        name = command[-1]
+        visited.append(name)
+        return (
+            f"Slice={parents[name]}\nIPAddressAllow={allow if name == unit else ''}\n"
+            "IPAddressDeny=169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32\n"
+        )
+
+    monkeypatch.setattr(metadata.subprocess, "check_output", show)
+    if passes:
+        monkeypatch.setattr(metadata, "reachable", lambda host: host == "127.0.0.1")
+        metadata.verify("run-test.service")
+        assert visited == list(parents)
+    else:
+        monkeypatch.setattr(metadata, "reachable", lambda host: pytest.fail(host))
+        with pytest.raises(RuntimeError, match="allows protected traffic"):
+            metadata.verify("run-test.service")
+        assert visited[-1] == unit
+
+
+@pytest.mark.parametrize("parent", ["", "system.slice"])
+def test_service_requires_complete_slice_chain(monkeypatch, parent):
+    def policy(unit):
+        return {
+            "Slice": "system.slice" if unit == "run-test.service" else parent,
+            "IPAddressAllow": "",
+            "IPAddressDeny": "169.254.169.254/32 fd00:ec2::254/128 127.0.0.2/32",
+        }
+
+    monkeypatch.setattr(metadata, "read_policy", policy)
+    with pytest.raises(RuntimeError, match="Incomplete systemd slice hierarchy"):
+        metadata.verify("run-test.service")
+
+
+def test_service_canary_rejects_connection_errors(monkeypatch):
+    def refused(*args):
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(metadata.socket.socket, "connect", refused)
+    with pytest.raises(ConnectionRefusedError):
+        metadata.reachable(metadata.CANARY)
 
 
 def test_replay_is_manual_read_only_and_separate_from_inference(tmp_path):
@@ -315,7 +505,7 @@ def test_only_full_matrix_can_certify_and_publish_one_checkpoint():
         in uploads
     )
     gate = jobs["verify"]
-    assert gate["needs"] == ["reuse", "checks"]
+    assert gate["needs"] == ["flex_ref", "reuse", "checks"]
     assert "inputs.operation == 'sandbox'" in gate["if"]
     assert "inputs.operation == 'fireworks-session'" in gate["if"]
     assert "development" not in gate["if"] and "integration" not in gate["if"]
@@ -326,7 +516,7 @@ def test_only_full_matrix_can_certify_and_publish_one_checkpoint():
     assert "github.event_name != 'workflow_dispatch'" in reused["if"]
     assert "needs.reuse.result == 'success'" in reused["if"]
     assert step["if"] == "steps.reused.outcome != 'success'"
-    assert checks["needs"] == "reuse"
+    assert checks["needs"] == ["flex_ref", "reuse"]
     assert (
         "needs.reuse.result != 'success' || !needs.reuse.outputs.source" in checks["if"]
     )

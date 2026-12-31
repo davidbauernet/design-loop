@@ -254,6 +254,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 | Operation | What runs | Can certify a release? |
 | --- | --- | --- |
+| `smoke` | Provision one runner and inspect OS, architecture, AppArmor and cgroup prerequisites without checking out code. | No |
 | `development` | Contract, prompt, evidence, authentication and workflow tests plus the canvas guard. No Chromium or Linux sandbox required. | No |
 | `integration` | Real isolation and editor probes, the workspace test suite, canvas browser checks and keyboard regression. Stops before the scripted projects. | No |
 | `sandbox` (default) | Integration checks, release and study exercises, offline inference, archives, holdout validation and all four operating modes. | Yes |
@@ -265,11 +266,31 @@ For a single change, run the relevant test directly. For broader feedback with t
 bash scripts/verify-development.sh
 ```
 
+### Selecting a sandbox runner
+
+RunsOn Flex is the default for the owner's configured pushes and owner-authored, same-repository pull requests triggered by the owner. Forks and other contributors use GitHub-hosted Ubuntu 24.04. Fireworks authentication, paid verification, participant sessions and offline replay always stay on GitHub-hosted runners.
+
+For manual smoke, development, integration or full sandbox checks, the owner can leave `runner=runson` selected on `main` or `phase-7c-runson-flex`. A GitHub-hosted job checks the exact branch name, including case, before provisioning Flex. For other branches or a one-off fallback, select **github** under **Actions → Sandbox verification → Run workflow**. The equivalent fresh hosted check on `main` is
+
+```sh
+gh workflow run sandbox-verification.yml --ref main -f operation=sandbox -f runner=github
+```
+
+Each Flex job requests a new Ubuntu 24.04 x64 VM in Ohio with 2 vCPUs, 8 GiB RAM and a 40 GiB gp3 root disk. The account's Free plan permits on-demand `m7i-flex.large`. Recheck eligibility before changing families or enabling Spot. Keep SSH and warm pools disabled and the 60-minute instance limit in place.
+
+To route automatic checks to GitHub during a Flex outage, set the repository variable `SANDBOX_RUNNER` to `github`. Remove the variable to restore Flex. Manual dispatches follow the selected runner independently.
+
+**Public repository control.** A contributor can edit workflow labels or add another workflow. Require approval for **all external contributors** in GitHub Actions settings before allowing untrusted PR workflows to run. Review the exact proposed commit, including workflow changes and code run by privileged steps, before approving. Protect the default branch and restrict write access to trusted maintainers. The workflow selector alone cannot enforce those rules. Keep the RunsOn App restricted to this repository.
+
+For costs, compare each job's RunsOn estimate with AWS billing. Include public IPv4 and the persistent worker separately. The daily $2 budget is an alert, not a cap. In the AWS Organizations management account, verify that the user-defined cost allocation tag `stack` is active and that reports include `stack=design-loop-runs-on`.
+
 ### Reusing full verification
 
 For automatic pushes and same-repository pull requests, the workflow checks the last 20 runs from the past 24 hours. A successful full sandbox run can cover an identical Git tree, even if a merge changed the commit ID. Pull requests use the proposed merge contents. All tracked files count, including the workflow, scripts, locks and documentation.
 
-The lookup requires the original five successful suites, the final gate and unexpired diagnostics matching the Ubuntu image version, architecture and kernel. A hit skips all five suites and links the original run in the workflow summary. Reuse never resets the 24-hour limit. A newer matching full failure, cancellation, missing evidence or lookup error requires fresh checks. Forks and reruns always take the fresh path.
+The lookup requires the original five successful suites, the final gate and unexpired diagnostics matching the provider, Ubuntu image version, architecture and kernel. Flex also checks the AMI, local EC2 identity, actor, runner group, per-job labels and distinct instances. Missing identity forces fresh checks. If a newer full run on the same tree has an ineligible actor, triggering actor or dispatch branch, Flex requires fresh checks even if that run succeeded.
+
+A hit skips all five suites and links the original run in the workflow summary. Reuse never resets the 24-hour limit. A newer matching full failure, cancellation, missing evidence or lookup error requires fresh checks. Forks and reruns always take the fresh path.
 
 To force a fresh full verification, choose **Actions → Sandbox verification → Run workflow** and leave `operation` set to `sandbox`. Manual checks and approved Fireworks sessions always run independently. Reuse grants no credentials and cannot produce a participant checkpoint.
 
@@ -278,6 +299,8 @@ To force a fresh full verification, choose **Actions → Sandbox verification �
 Full verification schedules five independent jobs. The `core` job runs integration and the ordered Phase 3 through 6A exercises. The four Phase 6 modes each start a separate project on their own runner. GitHub can run them concurrently when capacity allows. The `verify` job requires the entire matrix to succeed. Other jobs continue collecting diagnostics if one fails. Parallel runs can consume more total runner minutes because each job installs its own dependencies.
 
 Each sandbox runner installs a root-owned copy of Bubblewrap at `/usr/lib/design-loop-ci/bwrap` and loads an AppArmor profile that permits namespace creation for that copy. The host-wide restriction stays in place. A temporary systemd service delegates CPU, memory and process controllers to the unprivileged checkout owner with privilege escalation disabled. The [verification script](scripts/verify-sandbox.sh) checks the launcher path, owner and permissions, then probes isolation before running a project. In a provisioned service, invoking the script without arguments preserves the full serial run.
+
+Before Chromium starts, the service checks that its live systemd policy denies both cloud metadata addresses and a loopback test address. It checks every parent slice up to `-.slice` for allow rules that override those denials. It must reach a listener on `127.0.0.1` and fail to reach one on `127.0.0.2`. This tests enforcement without querying the metadata service. The preflight then checks the running Chromium version against the locked Playwright package and runs its cached FFmpeg executable.
 
 Inspect `workspace-isolation-<suite>-<attempt>-<fingerprint>` for the runner's capability report, service log and suite outputs. Only `core` prepares the pre-study checkpoint and only an approved participant dispatch uploads it. The offline jobs have no Fireworks identity. See [Phase 7](PHASE7.md) for evidence retention and replay.
 
