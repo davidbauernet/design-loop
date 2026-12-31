@@ -145,6 +145,34 @@ def _project_ref(root: Path, directory: Path, name: str) -> str:
     return path.relative_to(root).as_posix()
 
 
+def _detours(receipt: research.BrowserReceipt) -> dict[str, int]:
+    """First off-route navigation per screen, excluding Penny's default tab."""
+    route = {
+        "dashboard",
+        "account.overview",
+        "account.professional",
+        research.PILOT_EDITOR_SCREEN,
+    }
+    previous = receipt.capture["start_screen"]
+    visits = {}
+    for index, event in enumerate(receipt.events, 1):
+        screen = event["screen"]
+        # CLR-001 opens Personal Information from the overview automatically.
+        # Remaining on it is not evidence that the participant chose this tab.
+        automatic = (
+            previous == "account.overview" and screen == "account.personal.editor"
+        )
+        if (
+            screen != previous
+            and screen not in route
+            and not automatic
+            and event["action"] in {"click", "key"}
+        ):
+            visits.setdefault(screen, index)
+        previous = screen
+    return visits
+
+
 def _anchor(
     root: Path,
     output: Path,
@@ -167,13 +195,13 @@ def _anchor(
     if focus == "initial":
         events = []
     elif focus not in (None, "last", "interview", "editor"):
-        matches = [
-            (index, item)
-            for index, item in events
-            if (
-                item["action"] == "back" if focus == "back" else item["screen"] == focus
-            )
-        ]
+        if focus == "back":
+            matches = [
+                (index, item) for index, item in events if item["action"] == "back"
+            ]
+        else:
+            visit = _detours(receipt).get(focus)
+            matches = [(index, item) for index, item in events if index == visit]
         if not matches:
             raise IntegrityError("finding lacks a matching event on an approved frame")
         events = matches[:1]
@@ -350,31 +378,19 @@ def _signals(counted, reached, verified, required, baseline, receipt):
         "Reduce the share reporting low confidence or unwillingness to continue.",
         "interview",
     )
-    # Group visits by observed detour screen rather than assuming an expected
-    # copy problem. A participant contributes at most one visit per screen.
-    detours = sorted(
-        {
-            screen
-            for item in counted
-            for screen in item.screens
-            if screen
-            not in {
-                "dashboard",
-                "account.overview",
-                "account.professional",
-                research.PILOT_EDITOR_SCREEN,
-            }
-        }
-    )
-    for screen in detours:
+    detours = defaultdict(list)
+    for item in counted:
+        for screen in _detours(receipt(item)):
+            detours[screen].append(item)
+    for screen, affected in sorted(detours.items()):
         yield _Signal(
             f"detour-{screen}",
             counted,
-            [item for item in counted if screen in item.screens],
+            affected,
             f"Participants visited {screen} while attempting the professional update.",
             "architecture",
             "Examine what participants expected when opening this section.",
-            "Reduce visits to this unrelated section per eligible assignment.",
+            "Reduce the share of assignments with a detour to this section.",
             screen,
         )
     yield _Signal(

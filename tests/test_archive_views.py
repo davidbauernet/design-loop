@@ -157,3 +157,39 @@ def test_play_uses_tested_bundle_and_resets_fixture_after_save(scene, monkeypatc
     (root / "build/dist/index.html").write_text("corrupt")
     with pytest.raises(IntegrityError, match="Corrupt archive"):
         views.play(ledger, archive, "professional-editor-mobile")
+
+
+def test_metric_only_retest_in_frozen_gallery_comparison_and_index(scene, monkeypatch):
+    from types import SimpleNamespace
+
+    from design_loop import workspace_archive, workspace_index
+
+    ledger, first = scene
+    second = deepcopy(first)
+    second.update(number=2, iteration="second")
+    second["retest"] = {
+        "metric": "trust",
+        "disposition": {"finding_ref": None},
+        "change": "overview",
+        "baseline": {"earned": 8, "possible": 32},
+        "observed": {"earned": 32, "possible": 32},
+    }
+    monkeypatch.setattr(views, "load", lambda *_: second)
+    monkeypatch.setattr(workspace_archive, "load", lambda *_, **kwargs: second)
+    for view in (views.show(ledger, second), views.compare(ledger, first, second)):
+        html = Path(view["index"]).read_text()
+        assert "Trust retest</b><br>8/32 → 32/32" in html
+        assert "None" not in html
+    index = workspace_index.Views(
+        SimpleNamespace(ledger=ledger, root=ledger.root), modeled=True
+    )
+    index.scenes["first"] = first
+    row = {"id": "second", "number": 2, "state": "frozen", "parent": "first"}
+    links = index.archive(row)
+    assert "Frozen build" in links and "Compare with parent" in links
+    del second["retest"]["metric"]
+    second["retest"]["disposition"]["finding_ref"] = "promotion.<missed>"
+    assert (
+        "Discovery retest</b> · promotion.&lt;missed&gt;"
+        in views._Evidence(ledger, second).card()
+    )

@@ -250,3 +250,42 @@ def test_unattempted_assignments_withhold_verdict_without_fake_reviews(model_stu
     assert score.expected_assignments == 8 and not score.counted_assignments
     assert score.aggregate is None and score.meets_targets is None
     assert not report.qualifies and not findings and not report.strengths
+
+
+def test_default_personal_tab_is_not_a_detour_or_evidence_of_a_later_visit(model_study):
+    c, panel, evidence, output = model_study
+    semantic.submit(c, _submission(semantic.packet(c), "Morgan"), "request-1", 1)
+    semantic.submit(c, _submission(semantic.packet(c), "Alex"), "request-2", 2)
+
+    def route(screens):
+        item = evidence[panel[0].id][0]
+        raw = item["receipt"]
+        for event, screen in zip(raw["events"], screens, strict=True):
+            event["screen"] = screen
+        folder = research.attempt_directory(
+            output, research.SessionBinding.model_validate(raw["binding"])
+        )
+        _save(folder / raw["artifact_paths"]["events"], raw["events"])
+        _save(folder / "result.json", raw)
+        item["evidence"] = research.evidence_digests(folder, list(item["evidence"]))
+        _, findings = workspace_research.synthesize(c, panel, evidence, output)
+        return [f for f in findings if ".detour-" in f["id"]]
+
+    overview, personal = "account.overview", "account.personal.editor"
+    professional = research.PILOT_EDITOR_SCREEN
+    assert route([overview, personal, *([professional] * 5)]) == []
+    assert route([overview, personal, personal, *([professional] * 4)]) == []
+    (detour,) = route(
+        [
+            overview,
+            personal,
+            professional,
+            personal,
+            personal,
+            professional,
+            professional,
+        ]
+    )
+    assert detour["id"] == "promotion.detour-account.personal.editor"
+    assert detour["affected"] == 1
+    assert detour["anchors"][0]["event_index"] == 4
