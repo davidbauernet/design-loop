@@ -27,10 +27,13 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Sandbox, read-only Fireworks check, or one billable participant
+        description: Sandbox, authentication, one billable participant, or offline replay
         type: choice
         default: sandbox
-        options: [sandbox, fireworks-auth, fireworks-session]
+        options: [sandbox, fireworks-auth, fireworks-session, replay]
+      evidence_run:
+        description: Source Actions run ID for offline replay only
+        type: string
       model:
         description: Canonical serverless model ID (session only)
         type: string
@@ -51,6 +54,71 @@ permissions:
   contents: read
 
 jobs:
+  replay:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'replay' &&
+      github.repository == 'davidbauernet/design-loop' &&
+      github.ref == 'refs/heads/phase7-inference'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install the locked verifier
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+          .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+      - name: Fetch the original participant backup and check its digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.evidence_run }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]*$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$SOURCE_RUN" | jq -e '
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            .head_branch == env.GITHUB_REF_NAME and .event == "workflow_dispatch" and
+            .path == ".github/workflows/sandbox-verification.yml" and .status == "completed"'
+          artifact=$(gh api "$api/runs/$SOURCE_RUN/artifacts?name=participant-evidence")
+          id=$(jq -er 'select(.total_count == 1) | .artifacts[0] |
+            select(.name == "participant-evidence" and .expired == false) | .id' <<<"$artifact")
+          digest=$(jq -er '.artifacts[0].digest' <<<"$artifact")
+          [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh api "$api/artifacts/$id/zip" > evidence.zip
+          echo "${digest#sha256:}  evidence.zip" | sha256sum --check
+          echo "Verified artifact $id $digest from run $SOURCE_RUN"
+      - name: Restore and audit without provider credentials
+        run: |
+          umask 077
+          .venv/bin/python -I - <<'PY'
+          from collections import Counter
+          from zipfile import ZipFile
+
+          sizes = Counter()
+          with ZipFile("evidence.zip") as archive:
+              for item in archive.infolist():
+                  if "/candidates/" in item.filename:
+                      group = "QA traces" if item.filename.endswith("/trace.zip") else "Other candidate files"
+                  elif "/reports/" in item.filename:
+                      group = "Participant evidence"
+                  else:
+                      group = "Project and ledger"
+                  sizes[group] += item.compress_size
+              print("Compressed bytes by group", dict(sizes))
+              archive.extractall("participant-evidence")
+          PY
+          .venv/bin/python -I scripts/phase45.py --replay participant-evidence
+
   authenticate:
     if: >-
       github.event_name == 'workflow_dispatch' &&

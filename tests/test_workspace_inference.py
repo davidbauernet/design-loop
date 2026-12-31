@@ -308,6 +308,16 @@ def test_fireworks_transport_to_restored_evidence(monkeypatch, tmp_path, capsys)
     assert model in html and "One unscored participant" in html
     assert "No live model" not in html and bearer not in html
     assert read("status")["revision"] == state["revision"]
+    monkeypatch.setattr(
+        fireworks_auth, "authenticate", lambda: pytest.fail("live auth")
+    )
+    replay = script["replay"](archived)
+    assert replay["verified"] and replay["artifacts"] == result["artifacts"]
+    assert replay["participant"] == summary and not replay["scored_study"]
+    with (archived / "ledger.sqlite").open("ab") as stream:
+        stream.write(b"corrupt")
+    with pytest.raises(IntegrityError):
+        script["replay"](archived)
 
 
 @pytest.fixture

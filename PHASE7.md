@@ -1,6 +1,6 @@
 # Phase 7 · One blinded Penny participant
 
-The [manual workflow](.github/workflows/sandbox-verification.yml) has three operations. Its default, `sandbox`, runs the offline checks. No push, pull request or scheduled job receives Fireworks identity permissions. Phase 6 runs on its own scripted project. The participant job consumes a copy made before the first study. One simulated participant supplies protocol evidence only.
+The [manual workflow](.github/workflows/sandbox-verification.yml) has four operations. Its default, `sandbox`, runs the offline checks. No push, pull request or scheduled job receives Fireworks identity permissions. Phase 6 runs on its own scripted project. The participant job consumes a copy made before the first study. One simulated participant supplies protocol evidence only.
 
 ## Review before enabling access
 
@@ -64,6 +64,12 @@ After reviewing the successful independent authentication run, model, prices and
 4. The existing browser enforces actions and checks the mock account independently. The receipt retains the existing `sdk` adapter discriminator. The separate `inference_dispatch` document records the provider, model, rates, prompt digest and limits. The run remains at `TESTING` with a single assignment. It cannot dispatch a scripted panel or claim a full study score.
 
 ## Recheck the evidence offline
+
+When the backup is too large to transfer locally, replay it on a fresh runner. Supply the numeric Actions run ID from the original session URL. The read-only job checks the source workflow, branch and archive digest, then restores the ledger and audits the release, participant and charges. It prints only a summary. It has no Fireworks identity and cannot issue model requests through the session workflow.
+
+```sh
+gh workflow run sandbox-verification.yml --ref phase7-inference -f operation=replay -f evidence_run=ACTIONS_RUN_ID
+```
 
 The private `participant-evidence` artifact contains a ledger backup including screenshots, trace, video, public input log and charges for a completed attempt. Failed attempts may have only partial evidence. GitHub retains this artifact for seven days and the pre-study checkpoint for one day. Treat downloaded copies as private research material with the same retention limits. Restore into a new directory before verification.
 

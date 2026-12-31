@@ -135,7 +135,7 @@ def test_phase7_push_runs_offline_checks_only():
     assert auth.REF == f"refs/heads/{TARGET}"
     jobs = workflow["jobs"]
     assert "environment" not in jobs["verify"]
-    assert set(jobs) == {"authenticate", "verify", "participant"}
+    assert set(jobs) == {"authenticate", "verify", "participant", "replay"}
     for name in ("authenticate", "participant"):
         job = jobs[name]
         assert job["environment"] == auth.ENVIRONMENT
@@ -146,3 +146,22 @@ def test_phase7_push_runs_offline_checks_only():
     assert script.index("phase45.py --prepare") < script.index("phase4.py --phase3")
     for name in ("phase5.py", "phase6a.py", "phase6.py", "test_workspace_inference.py"):
         assert name in script
+
+
+def test_replay_is_manual_read_only_and_separate_from_inference():
+    jobs = yaml.safe_load(
+        (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
+    )["jobs"]
+    replay = jobs["replay"]
+    assert "github.event_name == 'workflow_dispatch'" in replay["if"]
+    assert "inputs.operation == 'replay'" in replay["if"]
+    assert f"github.ref == '{auth.REF}'" in replay["if"]
+    assert replay["permissions"] == {"contents": "read", "actions": "read"}
+    assert "environment" not in replay and "needs" not in replay
+    fetch, verify = replay["steps"][-2:]
+    assert "sha256sum --check" in fetch["run"]
+    assert "env" not in verify
+    assert "phase45.py --replay" in verify["run"]
+    for name, job in jobs.items():
+        if name != "replay":
+            assert "inputs.operation == 'replay'" not in job["if"]

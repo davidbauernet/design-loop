@@ -1,9 +1,10 @@
-"""Prepare a credential-free Penny checkpoint or run one explicitly approved participant."""
+"""Prepare a Penny checkpoint, run an approved participant, or replay saved evidence."""
 
 import argparse
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from design_loop import release, workspace_inference, workspace_live
 from design_loop.adapters import fireworks_auth, inference
@@ -26,6 +27,26 @@ def prepare(proof):
             raise ValueError("fresh sandboxed Penny release required")
         release.verify(c)
         ledger.backup(CHECKPOINT)
+
+
+def replay(backup):
+    """Verify a fresh restore without invoking a worker or publishing private inputs."""
+    with (
+        TemporaryDirectory() as tmp,
+        Ledger.restore(backup, Path(tmp) / "participant") as ledger,
+    ):
+        ((rid,),) = ledger.conn.execute("SELECT id FROM runs").fetchall()
+        c = Workspace(ledger, rid, ledger.project_for_run(rid))
+        audit = release.verify(c)
+        result = workspace_inference.audit(c)
+        if c.status()["inference"]["scored_study"]:
+            raise ValueError("unexpected scored study")
+        return {
+            "verified": audit["verified"],
+            "artifacts": audit["artifacts"],
+            "participant": result,
+            "scored_study": False,
+        }
 
 
 def run():
@@ -67,9 +88,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", type=Path)
+    mode.add_argument("--replay", type=Path)
     mode.add_argument("--billable-session", action="store_true")
     args = parser.parse_args()
     if args.prepare:
         prepare(args.prepare)
+    elif args.replay:
+        print(json.dumps(replay(args.replay), sort_keys=True))
     else:
         run()
