@@ -10,6 +10,8 @@ Use `operation=replay` with `evidence_run=52870200711` to recheck the existing o
 
 ## Deployment boundary
 
+Only automatic checks can [reuse a recent full verification](README.md#reusing-full-verification). A manual sandbox dispatch always runs fresh. A paid dispatch requires its own five suites and its own verified pre-study checkpoint.
+
 The GitHub environment was migrated from `phase4.5-fireworks` to `phase7-inference`. Keep the single exact branch policy. A push to the integration branch tests the sandbox, browser, simulated inference, archives and Phase 6 modes without granting Fireworks access. Confirm the Fireworks trust conditions independently with the provider administrator. The GitHub helper cannot change the provider binding.
 
 ## Verify the identity first

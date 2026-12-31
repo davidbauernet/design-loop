@@ -250,7 +250,7 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 ### GitHub Actions verification
 
-[Sandbox verification](.github/workflows/sandbox-verification.yml) runs full certification on the configured phase branches (including `phase7-inference`) and relevant pull requests. Manual runs offer shorter feedback cycles. Select an operation on a branch that contains this workflow.
+[Sandbox verification](.github/workflows/sandbox-verification.yml) requires full certification on the configured phase branches (including `phase7-inference`) and relevant pull requests. Manual runs offer shorter feedback cycles. Select an operation on a branch that contains this workflow.
 
 | Operation | What runs | Can certify a release? |
 | --- | --- | --- |
@@ -265,11 +265,21 @@ For a single change, run the relevant test directly. For broader feedback with t
 bash scripts/verify-development.sh
 ```
 
+### Reusing full verification
+
+For automatic pushes and same-repository pull requests, the workflow checks the last 20 runs from the past 24 hours. A successful full sandbox run can cover an identical Git tree, even if a merge changed the commit ID. Pull requests use the proposed merge contents. All tracked files count, including the workflow, scripts, locks and documentation.
+
+The lookup requires the original five successful suites, the final gate and unexpired diagnostics matching the Ubuntu image version, architecture and kernel. A hit skips all five suites and links the original run in the workflow summary. Reuse never resets the 24-hour limit. A newer matching full failure, cancellation, missing evidence or lookup error requires fresh checks. Forks and reruns always take the fresh path.
+
+To force a fresh full verification, choose **Actions → Sandbox verification → Run workflow** and leave `operation` set to `sandbox`. Manual checks and approved Fireworks sessions always run independently. Reuse grants no credentials and cannot produce a participant checkpoint.
+
+### Full certification
+
 Full verification schedules five independent jobs. The `core` job runs integration and the ordered Phase 3 through 6A exercises. The four Phase 6 modes each start a separate project on their own runner. GitHub can run them concurrently when capacity allows. The `verify` job requires the entire matrix to succeed. Other jobs continue collecting diagnostics if one fails. Parallel runs can consume more total runner minutes because each job installs its own dependencies.
 
 Each sandbox runner installs a root-owned copy of Bubblewrap at `/run/design-loop-ci/bwrap` and loads an AppArmor profile that permits namespace creation for that copy. The host-wide restriction stays in place. A temporary systemd service delegates CPU, memory and process controllers to the unprivileged checkout owner with privilege escalation disabled. The [verification script](scripts/verify-sandbox.sh) checks the launcher path, owner and permissions, then probes isolation before running a project. In a provisioned service, invoking the script without arguments preserves the full serial run.
 
-Inspect `workspace-isolation-<suite>-<attempt>` for the runner's capability report, service log and suite outputs. Only `core` prepares the pre-study checkpoint and only an approved participant dispatch uploads it. The offline jobs have no Fireworks identity. See [Phase 7](PHASE7.md) for evidence retention and replay.
+Inspect `workspace-isolation-<suite>-<attempt>-<fingerprint>` for the runner's capability report, service log and suite outputs. Only `core` prepares the pre-study checkpoint and only an approved participant dispatch uploads it. The offline jobs have no Fireworks identity. See [Phase 7](PHASE7.md) for evidence retention and replay.
 
 ## Try the pilot
 

@@ -56,7 +56,7 @@ status=0
   tests/test_contracts_v3.py tests/test_prompts_v3.py tests/test_migration_v3.py \
   tests/test_job_cli.py tests/test_workspace.py tests/test_workspace_backup.py \
   tests/test_penny_design.py tests/test_workspace_build.py tests/test_release.py \
-  tests/test_research.py tests/test_fireworks_auth.py tests/test_fireworks_ci.py tests/test_inference.py \
+  tests/test_research.py tests/test_fireworks_auth.py tests/test_fireworks_ci.py tests/test_verification_reuse.py tests/test_inference.py \
   tests/test_workspace_{research,session,feedback,report}.py \
   tests/test_workspace_{archive,revision,history,validation}.py tests/test_archive_views.py \
   tests/test_workspace_{automation,directions,readonly,presentation,index,live}.py \

@@ -134,8 +134,15 @@ def test_phase7_push_runs_offline_checks_only():
     assert TARGET in workflow[True]["push"]["branches"]
     assert auth.REF == f"refs/heads/{TARGET}"
     jobs = workflow["jobs"]
-    assert set(jobs) == {"authenticate", "checks", "verify", "participant", "replay"}
-    for job in ("checks", "verify", "replay"):
+    assert set(jobs) == {
+        "authenticate",
+        "checks",
+        "verify",
+        "participant",
+        "replay",
+        "reuse",
+    }
+    for job in ("checks", "verify", "replay", "reuse"):
         assert "environment" not in jobs[job]
         assert "id-token" not in jobs[job].get("permissions", {})
     for name in ("authenticate", "participant"):
@@ -299,15 +306,33 @@ def test_only_full_matrix_can_certify_and_publish_one_checkpoint():
         "matrix.suite == 'core' && inputs.operation == 'fireworks-session'"
     )
     assert (
-        "workspace-isolation-${{ matrix.suite }}-${{ github.run_attempt }}" in uploads
+        "workspace-isolation-${{ matrix.suite }}-${{ github.run_attempt }}-${{ steps.fingerprint.outputs.key }}"
+        in uploads
     )
     gate = jobs["verify"]
-    assert gate["needs"] == "checks"
+    assert gate["needs"] == ["reuse", "checks"]
     assert "inputs.operation == 'sandbox'" in gate["if"]
     assert "inputs.operation == 'fireworks-session'" in gate["if"]
     assert "development" not in gate["if"] and "integration" not in gate["if"]
     assert set(jobs["participant"]["needs"]) == {"authenticate", "verify"}
-    (step,) = gate["steps"]
+    reused, step = gate["steps"]
+    assert reused["id"] == "reused"
+    assert "needs.checks.result == 'skipped'" in reused["if"]
+    assert "github.event_name != 'workflow_dispatch'" in reused["if"]
+    assert "needs.reuse.result == 'success'" in reused["if"]
+    assert step["if"] == "steps.reused.outcome != 'success'"
+    assert checks["needs"] == "reuse"
+    assert (
+        "needs.reuse.result != 'success' || !needs.reuse.outputs.source" in checks["if"]
+    )
+    assert "github.run_attempt == '1'" in jobs["reuse"]["if"]
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository"
+        in jobs["reuse"]["if"]
+    )
+    assert jobs["reuse"]["permissions"] == {"actions": "read", "contents": "read"}
+    for dep in ("verify", "authenticate"):
+        assert f"needs.{dep}.result == 'success'" in jobs["participant"]["if"]
     assert step["env"]["CHECKS_RESULT"] == "${{ needs.checks.result }}"
     for result in ("failure", "cancelled", "skipped", "", "success"):
         code = subprocess.call(

@@ -1,4 +1,6 @@
 name: Sandbox verification
+# The PR API reports the branch tip. Record the commit Actions actually tests.
+run-name: Sandbox verification · ${{ inputs.operation || 'sandbox' }} · ${{ github.sha }}
 
 on:
   push:
@@ -8,6 +10,7 @@ on:
       - .github/workflows/sandbox-verification.yml
       - scripts/verify-sandbox.sh
       - scripts/verify-development.sh
+      - scripts/verification_reuse.py
       - scripts/phase3.py
       - scripts/phase4.py
       - scripts/phase5.py
@@ -164,12 +167,42 @@ jobs:
       - name: Verify Fireworks federation and read the model catalog
         run: python3 -I src/design_loop/adapters/fireworks_auth.py
 
-  checks:
+  reuse:
     if: >-
-      inputs.operation == 'development' || inputs.operation == 'integration' ||
-      github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
-      (inputs.operation == 'fireworks-session' && github.ref == 'refs/heads/phase7-inference' &&
-       github.run_attempt == '1' && inputs.approval == 'BILL ONE SESSION')
+      github.run_attempt == '1' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source: ${{ steps.lookup.outputs.source }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Look up recent full verification of this exact tree
+        id: lookup
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/verification_reuse.py
+
+  checks:
+    needs: reuse
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'workflow_dispatch' &&
+        (github.run_attempt != '1' || needs.reuse.result != 'success' || !needs.reuse.outputs.source) ||
+       inputs.operation == 'development' || inputs.operation == 'integration' ||
+       inputs.operation == 'sandbox' ||
+       (inputs.operation == 'fireworks-session' && github.ref == 'refs/heads/phase7-inference' &&
+        github.run_attempt == '1' && inputs.approval == 'BILL ONE SESSION'))
     runs-on: ubuntu-24.04
     # Only explicit, nonbillable dispatches can select a shorter test suite.
     strategy:
@@ -193,6 +226,11 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+
+      - name: Identify the checked-out tree and hosted runner image
+        id: fingerprint
+        if: matrix.suite != 'development'
+        run: python3 -I scripts/verification_reuse.py fingerprint >> "$GITHUB_OUTPUT"
 
       - name: Install locked Python dependencies
         run: |
@@ -264,7 +302,7 @@ jobs:
         if: always() && matrix.suite != 'development'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: workspace-isolation-${{ matrix.suite }}-${{ github.run_attempt }}
+          name: workspace-isolation-${{ matrix.suite }}-${{ github.run_attempt }}-${{ steps.fingerprint.outputs.key }}
           path: test-results/phase1/
           retention-days: 7
           if-no-files-found: warn
@@ -272,16 +310,30 @@ jobs:
   # Keep a single required check for the entire matrix. Reduced tiers never
   # certify a commit and a failure in any mode blocks the participant.
   verify:
-    needs: checks
+    needs: [reuse, checks]
     if: >-
-      !cancelled() && needs.checks.result != 'skipped' &&
+      !cancelled() &&
       (github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
-       inputs.operation == 'fireworks-session')
+       (inputs.operation == 'fireworks-session' && needs.checks.result != 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: {}
     steps:
+      - name: Report reused verification
+        id: reused
+        if: >-
+          github.event_name != 'workflow_dispatch' && github.run_attempt == '1' &&
+          needs.checks.result == 'skipped' && needs.reuse.result == 'success' &&
+          needs.reuse.outputs.source != ''
+        env:
+          SOURCE: ${{ needs.reuse.outputs.source }}
+        shell: bash
+        run: |
+          [[ "$SOURCE" =~ ^[1-9][0-9]*$ ]]
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$SOURCE"
+          echo "Reused [full sandbox verification $SOURCE]($url) for identical content and runner configuration." >> "$GITHUB_STEP_SUMMARY"
       - name: Require all sandbox suites to pass
+        if: steps.reused.outcome != 'success'
         env:
           CHECKS_RESULT: ${{ needs.checks.result }}
         run: test "$CHECKS_RESULT" = success
@@ -289,6 +341,7 @@ jobs:
   participant:
     needs: [authenticate, verify]
     if: >-
+      !cancelled() && needs.authenticate.result == 'success' && needs.verify.result == 'success' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.repository == 'davidbauernet/design-loop' &&
       github.ref == 'refs/heads/phase7-inference' &&
