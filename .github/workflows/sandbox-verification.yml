@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/sandbox-verification.yml
       - scripts/verify-sandbox.sh
+      - scripts/verify-development.sh
       - scripts/phase3.py
       - scripts/phase4.py
       - scripts/phase5.py
@@ -27,10 +28,10 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Sandbox, authentication, one billable participant, or offline replay
+        description: Development, integration, full sandbox, authentication, one billable participant, or offline replay
         type: choice
         default: sandbox
-        options: [sandbox, fireworks-auth, fireworks-session, replay]
+        options: [sandbox, development, integration, fireworks-auth, fireworks-session, replay]
       evidence_run:
         description: Source Actions run ID for offline replay only
         type: string
@@ -163,12 +164,23 @@ jobs:
       - name: Verify Fireworks federation and read the model catalog
         run: python3 -I src/design_loop/adapters/fireworks_auth.py
 
-  verify:
+  checks:
     if: >-
+      inputs.operation == 'development' || inputs.operation == 'integration' ||
       github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
       (inputs.operation == 'fireworks-session' && github.ref == 'refs/heads/phase7-inference' &&
        github.run_attempt == '1' && inputs.approval == 'BILL ONE SESSION')
     runs-on: ubuntu-24.04
+    # Only explicit, nonbillable dispatches can select a shorter test suite.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.operation == 'development' && '["development"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.operation == 'integration' && '["integration"]' ||
+            '["core","autonomous","creative_director","research_only","supervised"]'
+          ) }}
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -182,18 +194,27 @@ jobs:
           node-version: '24'
           package-manager-cache: false
 
-      - name: Install the sandbox tools and locked dependencies
+      - name: Install locked Python dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends apparmor bubblewrap util-linux
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes -r requirements.lock
           .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+
+      - name: Run development checks
+        if: matrix.suite == 'development'
+        run: bash scripts/verify-development.sh
+
+      - name: Install the sandbox tools and locked browser dependencies
+        if: matrix.suite != 'development'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apparmor bubblewrap util-linux
           npm ci --prefix templates/react
           npm ci --prefix browser
           (cd browser && npx --no-install playwright install chromium)
 
       - name: Install the dedicated Bubblewrap launcher and AppArmor profile
+        if: matrix.suite != 'development'
         run: |
           # Hosted kernels can enforce user namespace restrictions even when
           # the runner's sysctl does not report 1. Scope this to our copy only.
@@ -206,7 +227,10 @@ jobs:
           }
           PROFILE
 
-      - name: Verify isolation, Edit Profile, research, archives and holdout validation
+      - name: Verify the sandbox suite
+        if: matrix.suite != 'development'
+        env:
+          SUITE: ${{ matrix.suite }}
         shell: bash
         run: |
           mkdir -p test-results/phase1
@@ -219,10 +243,10 @@ jobs:
             --property=RuntimeMaxSec=2850 \
             --working-directory="$GITHUB_WORKSPACE" \
             --setenv="HOME=$HOME" --setenv="PATH=/run/design-loop-ci:$PATH" \
-            /bin/bash scripts/verify-sandbox.sh 2>&1 | tee test-results/phase1/run.log
+            /bin/bash scripts/verify-sandbox.sh "$SUITE" 2>&1 | tee test-results/phase1/run.log
 
       - name: Transfer only the verified pre-study checkpoint
-        if: inputs.operation == 'fireworks-session'
+        if: matrix.suite == 'core' && inputs.operation == 'fireworks-session'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: penny-release
@@ -232,18 +256,35 @@ jobs:
           if-no-files-found: error
 
       - name: Report sandbox policy denials
-        if: failure()
+        if: failure() && matrix.suite != 'development'
         run: |
           sudo journalctl -k -b --no-pager --grep='apparmor="DENIED".*(bwrap|userns)' -n 20
 
       - name: Upload capability report and test diagnostics
-        if: always()
+        if: always() && matrix.suite != 'development'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: workspace-isolation-${{ github.run_attempt }}
+          name: workspace-isolation-${{ matrix.suite }}-${{ github.run_attempt }}
           path: test-results/phase1/
           retention-days: 7
           if-no-files-found: warn
+
+  # Keep a single required check for the entire matrix. Reduced tiers never
+  # certify a commit and a failure in any mode blocks the participant.
+  verify:
+    needs: checks
+    if: >-
+      !cancelled() && needs.checks.result != 'skipped' &&
+      (github.event_name != 'workflow_dispatch' || inputs.operation == 'sandbox' ||
+       inputs.operation == 'fireworks-session')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Require all sandbox suites to pass
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+        run: test "$CHECKS_RESULT" = success
 
   participant:
     needs: [authenticate, verify]

@@ -250,9 +250,26 @@ DESIGN_LOOP_CANVAS_E2E=1 DESIGN_LOOP_AUTHORING_E2E=1 python -m pytest -q \
 
 ### GitHub Actions verification
 
-[Sandbox verification](.github/workflows/sandbox-verification.yml) runs on pushes to `phase1-truecanvas`, `phase2-controller`, `phase3-edit-profile`, `phase4-research-review`, `phase5-archives` and `phase6a-validation` and on relevant pull requests. It also supports manual dispatch once the workflow is on the default branch. Every sandbox runner installs a root-owned copy of Bubblewrap at `/run/design-loop-ci/bwrap` and loads a temporary AppArmor profile that permits namespace creation for that copy. The verification service checks the launcher path, ownership and permissions before running the isolation probe. The host-wide restriction stays in place. Each run requests a temporary systemd service with delegated CPU, memory and process controllers. The service runs as the checkout owner with privilege escalation disabled. Its [verification script](scripts/verify-sandbox.sh) keeps the controller in a separate leaf so the probes can create and clean up bounded child cgroups.
+[Sandbox verification](.github/workflows/sandbox-verification.yml) runs full certification on the configured phase branches (including `phase7-inference`) and relevant pull requests. Manual runs offer shorter feedback cycles. Select an operation on a branch that contains this workflow.
 
-Check the `workspace-isolation-*` artifact for the combined editor and sandbox capability report, strict sandbox and workspace test results, the production and study summaries in `phase3.json` and `phase4.json` and the service log. A missing controller or failed probe blocks verification. The sandbox job has read-only repository access. Only the separate manual Fireworks jobs request OIDC identity tokens.
+| Operation | What runs | Can certify a release? |
+| --- | --- | --- |
+| `development` | Contract, prompt, evidence, authentication and workflow tests plus the canvas guard. No Chromium or Linux sandbox required. | No |
+| `integration` | Real isolation and editor probes, the workspace test suite, canvas browser checks and keyboard regression. Stops before the scripted projects. | No |
+| `sandbox` (default) | Integration checks, release and study exercises, offline inference, archives, holdout validation and all four operating modes. | Yes |
+
+For a single change, run the relevant test directly. For broader feedback with the locked Python environment and Node installed, run the same development checks locally.
+
+```sh
+.venv/bin/python -m pytest -q tests/test_fireworks_ci.py
+bash scripts/verify-development.sh
+```
+
+Full verification schedules five independent jobs. The `core` job runs integration and the ordered Phase 3 through 6A exercises. The four Phase 6 modes each start a separate project on their own runner. GitHub can run them concurrently when capacity allows. The `verify` job requires the entire matrix to succeed. Other jobs continue collecting diagnostics if one fails. Parallel runs can consume more total runner minutes because each job installs its own dependencies.
+
+Each sandbox runner installs a root-owned copy of Bubblewrap at `/run/design-loop-ci/bwrap` and loads an AppArmor profile that permits namespace creation for that copy. The host-wide restriction stays in place. A temporary systemd service delegates CPU, memory and process controllers to the unprivileged checkout owner with privilege escalation disabled. The [verification script](scripts/verify-sandbox.sh) checks the launcher path, owner and permissions, then probes isolation before running a project. In a provisioned service, invoking the script without arguments preserves the full serial run.
+
+Inspect `workspace-isolation-<suite>-<attempt>` for the runner's capability report, service log and suite outputs. Only `core` prepares the pre-study checkpoint and only an approved participant dispatch uploads it. The offline jobs have no Fireworks identity. See [Phase 7](PHASE7.md) for evidence retention and replay.
 
 ## Try the pilot
 

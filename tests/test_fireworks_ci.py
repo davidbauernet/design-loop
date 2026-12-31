@@ -1,4 +1,4 @@
-"""Exercise the environment gate against a local GitHub CLI test double."""
+"""Exercise sandbox verification, evidence replay and the Fireworks environment gate."""
 
 import json
 import shutil
@@ -134,8 +134,10 @@ def test_phase7_push_runs_offline_checks_only():
     assert TARGET in workflow[True]["push"]["branches"]
     assert auth.REF == f"refs/heads/{TARGET}"
     jobs = workflow["jobs"]
-    assert "environment" not in jobs["verify"]
-    assert set(jobs) == {"authenticate", "verify", "participant", "replay"}
+    assert set(jobs) == {"authenticate", "checks", "verify", "participant", "replay"}
+    for job in ("checks", "verify", "replay"):
+        assert "environment" not in jobs[job]
+        assert "id-token" not in jobs[job].get("permissions", {})
     for name in ("authenticate", "participant"):
         job = jobs[name]
         assert job["environment"] == auth.ENVIRONMENT
@@ -151,7 +153,7 @@ def test_phase7_push_runs_offline_checks_only():
 def test_sandbox_launcher_does_not_depend_on_runner_sysctl():
     steps = yaml.safe_load(
         (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
-    )["jobs"]["verify"]["steps"]
+    )["jobs"]["checks"]["steps"]
     setup = next(
         step["run"] for step in steps if "apparmor_parser" in step.get("run", "")
     )
@@ -221,7 +223,7 @@ def test_replay_fetches_only_the_required_same_run_archives(tmp_path, version):
     fetch, verify = jobs["replay"]["steps"][-2:]
     retained = {
         s["with"]["name"]: s["with"]["retention-days"]
-        for job in ("verify", "participant")
+        for job in ("checks", "participant")
         for s in jobs[job]["steps"]
         if "retention-days" in s.get("with", {})
     }
@@ -265,3 +267,113 @@ def test_replay_fetches_only_the_required_same_run_archives(tmp_path, version):
     (tmp_path / f"{version}.zip").write_bytes(b"corrupt")
     with pytest.raises(subprocess.CalledProcessError):
         subprocess.run(["bash", "-c", stub + fetch["run"]], cwd=tmp_path, check=True)
+
+
+MODES = ["autonomous", "creative_director", "research_only", "supervised"]
+
+
+def test_only_full_matrix_can_certify_and_publish_one_checkpoint():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
+    )
+    tier = workflow[True]["workflow_dispatch"]["inputs"]["operation"]
+    assert tier["default"] == "sandbox"
+    assert {"development", "integration", "sandbox"} <= set(tier["options"])
+    jobs = workflow["jobs"]
+    checks = jobs["checks"]
+    assert checks["strategy"]["fail-fast"] is False
+    assert not checks.get("continue-on-error")
+    matrix = checks["strategy"]["matrix"]["suite"]
+    for short in ("development", "integration"):
+        assert f"inputs.operation == '{short}' && '[\"{short}\"]'" in matrix
+    assert json.loads(matrix.split("'")[-2]) == ["core", *MODES]
+    steps = checks["steps"]
+    service = next(s for s in steps if "systemd-run" in s.get("run", ""))
+    assert service["env"]["SUITE"] == "${{ matrix.suite }}"
+    assert 'verify-sandbox.sh "$SUITE"' in service["run"]
+    assert service["if"] == "matrix.suite != 'development'"
+    uploads = {
+        s["with"]["name"]: s for s in steps if "upload-artifact@" in s.get("uses", "")
+    }
+    assert uploads["penny-release"]["if"] == (
+        "matrix.suite == 'core' && inputs.operation == 'fireworks-session'"
+    )
+    assert (
+        "workspace-isolation-${{ matrix.suite }}-${{ github.run_attempt }}" in uploads
+    )
+    gate = jobs["verify"]
+    assert gate["needs"] == "checks"
+    assert "inputs.operation == 'sandbox'" in gate["if"]
+    assert "inputs.operation == 'fireworks-session'" in gate["if"]
+    assert "development" not in gate["if"] and "integration" not in gate["if"]
+    assert set(jobs["participant"]["needs"]) == {"authenticate", "verify"}
+    (step,) = gate["steps"]
+    assert step["env"]["CHECKS_RESULT"] == "${{ needs.checks.result }}"
+    for result in ("failure", "cancelled", "skipped", "", "success"):
+        code = subprocess.call(
+            ["bash", "-ec", step["run"]], env={"CHECKS_RESULT": result}
+        )
+        assert (code == 0) == (result == "success")
+
+
+@pytest.fixture
+def suite_run(tmp_path):
+    # Exercise shell dispatch and pipe failures without claiming real isolation.
+    # Only the hosted service can run the privileged cgroup setup.
+    script = (ROOT / "scripts/verify-sandbox.sh").read_text()
+    setup, checks = script.split("if [[ $EUID == 0 ]]", 1)
+    checks = checks[checks.index("out=test-results/phase1") :]
+    fake = tmp_path / ".venv/bin"
+    fake.mkdir(parents=True)
+    for name in ("design-loop", "python", "node"):
+        tool = fake / name
+        tool.write_text(
+            '#!/bin/bash\necho "$*" >> calls\n'
+            'if [[ -n $FAIL && "$*" == *"$FAIL"* ]]; then exit 5; fi\n'
+        )
+        tool.chmod(0o700)
+
+    def run(suite=None, fail=""):
+        args = [] if suite is None else [suite]
+        log = tmp_path / "calls"
+        log.write_text("")
+        status = subprocess.call(
+            ["bash", "-c", setup + checks, "verify-sandbox.sh", *args],
+            cwd=tmp_path,
+            env={"PATH": f"{fake}:/usr/bin:/bin", "FAIL": fail},
+        )
+        return status, log.read_text().splitlines()
+
+    return run
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_each_mode_probes_then_runs_only_its_own_project(suite_run, mode):
+    status, calls = suite_run(mode)
+    assert status == 0
+    assert calls == [
+        "sandbox probe --json",
+        f"scripts/phase6.py --mode {mode} --sandbox-jobs",
+    ]
+    assert suite_run(mode, fail="sandbox probe") == (5, ["sandbox probe --json"])
+    assert suite_run(mode, fail="phase6.py")[0] != 0
+
+
+def test_reduced_checks_cannot_publish_or_certify_a_project(suite_run):
+    status, integration = suite_run("integration")
+    assert status == 0 and integration[0] == "doctor --phase1 --json"
+    assert any("keyboard navigation" in cmd for cmd in integration)
+    assert all("scripts/phase" not in cmd for cmd in integration)
+    assert suite_run("integration", fail="keyboard navigation")[0] != 0
+    assert suite_run("unknown") == (2, [])
+    assert suite_run("core", fail="doctor") == (5, ["doctor --phase1 --json"])
+    status, core = suite_run("core")
+    assert status == 0 and core[: len(integration)] == integration
+    assert sum("phase45.py --prepare" in cmd for cmd in core) == 1
+    assert any("phase6a.py" in cmd for cmd in core)
+    assert not any("phase6.py" in cmd for cmd in core)
+    assert suite_run("core", fail="phase45.py")[0] != 0
+    status, serial = suite_run()
+    assert status == 0 and serial == core + [
+        f"scripts/phase6.py --mode {mode} --sandbox-jobs" for mode in MODES
+    ]
