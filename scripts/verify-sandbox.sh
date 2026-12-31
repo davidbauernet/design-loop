@@ -19,8 +19,10 @@ if [[ -z $relative || $relative == / || $relative != /*.service ]]; then
 fi
 base="/sys/fs/cgroup$relative"
 printf 'Runner uid=%s, delegated group=%s\n' "$EUID" "$base"
+# Select the private copy inside the service, after systemd sets up PATH.
+export PATH="/usr/lib/design-loop-ci:$PATH"
 launcher=$(command -v bwrap || true)
-if [[ $launcher != /run/design-loop-ci/bwrap || $(stat -c '%u:%g:%a' "$launcher") != 0:0:755 ]]; then
+if [[ $launcher != /usr/lib/design-loop-ci/bwrap || $(stat -c '%u:%g:%a' "$launcher") != 0:0:755 ]]; then
   echo "Expected the root-owned CI Bubblewrap launcher, found ${launcher:-none}" >&2
   exit 1
 fi

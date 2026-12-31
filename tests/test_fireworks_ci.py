@@ -174,16 +174,21 @@ sudo() {
 """
     output = subprocess.check_output(["bash", "-ec", stubs + setup], text=True)
     assert (
-        "install -D -o root -g root -m 0755 /usr/bin/bwrap /run/design-loop-ci/bwrap"
+        "install -D -o root -g root -m 0755 /usr/bin/bwrap /usr/lib/design-loop-ci/bwrap"
         in output
     )
     assert "apparmor_parser --add" in output
-    assert "profile design-loop-bwrap /run/design-loop-ci/bwrap " in output
+    assert "profile design-loop-bwrap /usr/lib/design-loop-ci/bwrap " in output
     assert "userns," in output
     service = next(
         step["run"] for step in steps if "systemd-run" in step.get("run", "")
     )
-    assert "PATH=/run/design-loop-ci:$PATH" in service
+    script = (ROOT / "scripts/verify-sandbox.sh").read_text()
+    path_setup = 'export PATH="/usr/lib/design-loop-ci:$PATH"'
+    assert script.index(path_setup) < script.index("command -v bwrap")
+    assert "$launcher != /usr/lib/design-loop-ci/bwrap" in script
+    assert "stat -c '%u:%g:%a'" in script
+    assert '--setenv="PATH=$PATH"' in service
     assert "--property=NoNewPrivileges=yes" in service
 
 

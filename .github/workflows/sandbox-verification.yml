@@ -256,11 +256,12 @@ jobs:
         run: |
           # Hosted kernels can enforce user namespace restrictions even when
           # the runner's sysctl does not report 1. Scope this to our copy only.
-          sudo install -D -o root -g root -m 0755 /usr/bin/bwrap /run/design-loop-ci/bwrap
+          # Use the executable system filesystem even when /run is noexec.
+          sudo install -D -o root -g root -m 0755 /usr/bin/bwrap /usr/lib/design-loop-ci/bwrap
           sudo apparmor_parser --add <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>
-          profile design-loop-bwrap /run/design-loop-ci/bwrap flags=(unconfined) {
+          profile design-loop-bwrap /usr/lib/design-loop-ci/bwrap flags=(unconfined) {
             userns,
           }
           PROFILE
@@ -280,7 +281,7 @@ jobs:
             --property=NoNewPrivileges=yes \
             --property=RuntimeMaxSec=2850 \
             --working-directory="$GITHUB_WORKSPACE" \
-            --setenv="HOME=$HOME" --setenv="PATH=/run/design-loop-ci:$PATH" \
+            --setenv="HOME=$HOME" --setenv="PATH=$PATH" \
             /bin/bash scripts/verify-sandbox.sh "$SUITE" 2>&1 | tee test-results/phase1/run.log
 
       - name: Transfer only the verified pre-study checkpoint
