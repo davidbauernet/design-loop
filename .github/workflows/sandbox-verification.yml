@@ -175,20 +175,18 @@ jobs:
           npm ci --prefix browser
           (cd browser && npx --no-install playwright install chromium)
 
-      - name: Allow the Bubblewrap launcher to create user namespaces
+      - name: Install the dedicated Bubblewrap launcher and AppArmor profile
         run: |
-          # Ubuntu restricts capabilities in user namespaces by default. Grant
-          # the exception only to a root-owned copy of the distribution binary.
-          if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 ]]; then
-            sudo install -D -o root -g root -m 0755 /usr/bin/bwrap /run/design-loop-ci/bwrap
-            sudo apparmor_parser --add <<'PROFILE'
+          # Hosted kernels can enforce user namespace restrictions even when
+          # the runner's sysctl does not report 1. Scope this to our copy only.
+          sudo install -D -o root -g root -m 0755 /usr/bin/bwrap /run/design-loop-ci/bwrap
+          sudo apparmor_parser --add <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>
           profile design-loop-bwrap /run/design-loop-ci/bwrap flags=(unconfined) {
             userns,
           }
           PROFILE
-          fi
 
       - name: Verify isolation, Edit Profile, research, archives and holdout validation
         shell: bash

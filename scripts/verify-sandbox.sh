@@ -14,7 +14,12 @@ if [[ -z $relative || $relative == / || $relative != /*.service ]]; then
 fi
 base="/sys/fs/cgroup$relative"
 printf 'Runner uid=%s, delegated group=%s\n' "$EUID" "$base"
-command -v bwrap
+launcher=$(command -v bwrap || true)
+if [[ $launcher != /run/design-loop-ci/bwrap || $(stat -c '%u:%g:%a' "$launcher") != 0:0:755 ]]; then
+  echo "Expected the root-owned CI Bubblewrap launcher, found ${launcher:-none}" >&2
+  exit 1
+fi
+echo "Sandbox launcher: $launcher"
 bwrap --version
 # Leave the delegated parent empty before enabling domain controllers. All
 # descendants inherit membership in the controller leaf until moved by a probe.

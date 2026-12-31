@@ -148,6 +148,36 @@ def test_phase7_push_runs_offline_checks_only():
         assert name in script
 
 
+def test_sandbox_launcher_does_not_depend_on_runner_sysctl():
+    steps = yaml.safe_load(
+        (ROOT / ".github/workflows/sandbox-verification.yml").read_text()
+    )["jobs"]["verify"]["steps"]
+    setup = next(
+        step["run"] for step in steps if "apparmor_parser" in step.get("run", "")
+    )
+    # The hosted runner can enforce AppArmor even without a readable sysctl.
+    stubs = """
+sysctl() { return 1; }
+sudo() {
+    printf '%s\\n' "$*"
+    if [[ $1 == apparmor_parser ]]; then cat; fi
+}
+"""
+    output = subprocess.check_output(["bash", "-ec", stubs + setup], text=True)
+    assert (
+        "install -D -o root -g root -m 0755 /usr/bin/bwrap /run/design-loop-ci/bwrap"
+        in output
+    )
+    assert "apparmor_parser --add" in output
+    assert "profile design-loop-bwrap /run/design-loop-ci/bwrap " in output
+    assert "userns," in output
+    service = next(
+        step["run"] for step in steps if "systemd-run" in step.get("run", "")
+    )
+    assert "PATH=/run/design-loop-ci:$PATH" in service
+    assert "--property=NoNewPrivileges=yes" in service
+
+
 def test_replay_is_manual_read_only_and_separate_from_inference(tmp_path):
     from zipfile import ZipFile
 
