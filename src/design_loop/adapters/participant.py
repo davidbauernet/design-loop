@@ -36,6 +36,10 @@ class DispatchStopped(RuntimeError):
     pass
 
 
+class _NotSent(DispatchStopped):
+    """Dispatch was fenced before entering the provider coroutine."""
+
+
 class CaptureError(RuntimeError):
     pass
 
@@ -196,9 +200,16 @@ class Calls:
                 "capped calls require model input ceiling and rates"
             )
 
+    def _check_owner(self):
+        """A valid worker can settle an existing receipt even when new work is paused."""
+        self.ledger._check_lease(self.project, self.token)
+        job = self.ledger._job(self.ledger.conn, self.run, self.job)
+        if not self.ledger._owns_job(job, "participant", 1):
+            raise LeaseError("participant charge requires the active job fence")
+        return job
+
     def check(self):
-        if time.monotonic() >= self.deadline:
-            raise TimeoutError("participant session deadline elapsed")
+        job = self._check_owner()
         run = self.ledger.get_run(self.run)
         if run["status"] != "RUNNING" or run["phase"] != self.phase:
             raise DispatchStopped("participant dispatch stopped by run state")
@@ -207,25 +218,26 @@ class Calls:
             (self.run,),
         ).fetchone():
             raise DispatchStopped("participant dispatch stopped by an operator request")
-        lease = self.ledger.conn.execute(
-            "SELECT token,expires FROM controller_leases WHERE project=?",
-            (self.project,),
-        ).fetchone()
-        if lease is None or (lease["token"], lease["expires"] > self.ledger.now()) != (
-            self.token,
-            True,
-        ):
-            raise DispatchStopped("participant controller lease expired")
+        if time.monotonic() >= self.deadline:
+            raise TimeoutError("participant session deadline elapsed")
+        return job
 
     async def _invoke(self, view, output_type):
-        task = asyncio.create_task(
-            self.provider.invoke(
+        async def send():
+            # Recheck after the reservation commits and the event loop schedules
+            # this task. Only this boundary can prove no request left the process.
+            try:
+                self.check()
+            except (DispatchStopped, LeaseError, TimeoutError) as exc:
+                raise _NotSent("participant dispatch stopped before sending") from exc
+            return await self.provider.invoke(
                 view,
                 output_type,
                 self.limits.max_output_tokens_per_call,
                 model=self.model,
             )
-        )
+
+        task = asyncio.create_task(send())
         try:
             while not task.done():
                 await asyncio.wait((task,), timeout=0.25)
@@ -261,10 +273,7 @@ class Calls:
         )
         for retry in range(self.limits.transient_retries + 1):
             with self.ledger.transaction() as db:
-                job = self.ledger._job(db, self.run, self.job)
-                if not self.ledger._owns_job(job, "participant", 1):
-                    raise LeaseError("participant charge requires the active job fence")
-                self.check()
+                job = self.check()
                 charge = budgets.reserve_cost(
                     db, self.run, self.job, estimate, self.cap
                 )
@@ -289,6 +298,20 @@ class Calls:
             invalid = None
             try:
                 result = asyncio.run(self._invoke(view, output_type))
+            except _NotSent:
+                with self.ledger.transaction() as db:
+                    budgets.release_cost(db, charge, verified_absent=True)
+                    if self.panel_ref:
+                        self.ledger.append_document(
+                            db,
+                            self.run,
+                            "model_unsent",
+                            charge,
+                            "controller",
+                            {"job": self.job},
+                            iteration_id=job["iteration"],
+                        )
+                raise
             except inference.InvalidOutput as error:
                 # A model can violate the action schema and still consume tokens.
                 result = error.usage
@@ -410,10 +433,7 @@ class Calls:
         )
         with self.ledger.transaction() as db:
             if self.panel_ref:
-                current = self.ledger._job(db, self.run, self.job)
-                if not self.ledger._owns_job(current, "participant", 1):
-                    raise LeaseError("late panel response")
-                self.check()
+                self._check_owner()
             self.ledger.append_document(
                 db,
                 self.run,

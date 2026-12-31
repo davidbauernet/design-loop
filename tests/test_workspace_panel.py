@@ -308,3 +308,94 @@ def test_only_pre_charge_browser_failure_can_restart(context, monkeypatch):
     assert first.session != second.session
     assert first.attempt == 1 and second.attempt == 2
     assert workspace_panel.audit(c)["calls"] == len(provider.views) == 1
+
+
+def _stop(ledger, rid, command):
+    with ledger.transaction() as db:
+        db.execute(
+            "INSERT INTO control_requests VALUES(?,?,?,?,?,NULL)",
+            (new_id(), rid, command, "operator stop", ledger.get_run(rid)["revision"]),
+        )
+
+
+@pytest.mark.parametrize(
+    "when",
+    ["after-reservation", "lost-job", "lost-controller", "deadline", "after-response"],
+)
+def test_stop_at_provider_boundary(context, monkeypatch, when):
+    c = context
+    provider = Offline()
+    runtime = begin(c, provider)
+    if when != "after-response":
+        invoke = participant.Calls._invoke
+
+        async def interrupt(self, view, output_type):
+            assert self.ledger.get_run(self.run)["reserved"] == WORST
+            if when == "after-reservation":
+                _stop(self.ledger, self.run, "cancel")
+            elif when == "lost-job":
+                monkeypatch.setattr(self.ledger, "_owns_job", lambda *_: False)
+            elif when == "lost-controller":
+                self.token = new_id()
+            elif when == "deadline":
+                self.deadline = 0
+            try:
+                return await invoke(self, view, output_type)
+            finally:
+                # Stop the panel after the check so these tests exercise one attempt.
+                if when != "after-reservation":
+                    _stop(self.ledger, self.run, "cancel")
+
+        monkeypatch.setattr(participant.Calls, "_invoke", interrupt)
+    else:
+        respond = provider.invoke
+
+        async def deliver(*args, **kwargs):
+            result = await respond(*args, **kwargs)
+            with Ledger(c.root) as ledger:
+                _stop(ledger, c.rid, "cancel")
+            return result
+
+        monkeypatch.setattr(provider, "invoke", deliver)
+
+    assert workspace_study.collect(c, runtime)
+    assert c.run["status"] == "CANCELLED"
+    assert not c.db.execute("SELECT 1 FROM sessions WHERE counted=1").fetchone()
+    result = workspace_panel.audit(c)
+    assert result["reserved_microdollars"] == result["unknown"] == 0
+    assert result["calls"] == len(provider.views)
+    if when != "after-response":
+        assert result["calls"] == result["spent_microdollars"] == 0
+        assert result["unsent"] == result["released"] == 1
+        assert not c.db.execute(
+            "SELECT 1 FROM documents WHERE kind='model_rejection'"
+        ).fetchone()
+    else:
+        assert result["calls"] == result["settled"] == 1
+        assert result["spent_microdollars"] == 140
+
+
+def test_resume_after_pause_before_provider_send(context, monkeypatch):
+    c = context
+    provider = Offline()
+    cap = "0.009192"
+    invoke = participant.Calls._invoke
+
+    async def pause(self, view, output_type):
+        _stop(self.ledger, self.run, "pause")
+        return await invoke(self, view, output_type)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(participant.Calls, "_invoke", pause)
+        assert workspace_study.collect(c, begin(c, provider, panel_cap_usd=cap))
+    assert c.run["status"] == "PAUSED"
+    c.command("resume", {}, new_id(), c.run["revision"])
+    c.drive()
+    assert not provider.views
+    assert workspace_panel.audit(c)["pending"] == 8
+    assert workspace_study.collect(c, begin(c, provider, panel_cap_usd=cap))
+    assert workspace_panel.audit(c)["calls"] == len(provider.views) == 1
+    assert (
+        c.db.execute("SELECT COUNT(DISTINCT assignment) FROM sessions").fetchone()[0]
+        == 1
+    )

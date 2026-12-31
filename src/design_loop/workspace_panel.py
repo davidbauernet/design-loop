@@ -357,10 +357,12 @@ def _sessions(c, plan):
 
 def _charges(c):
     return c.db.execute(
-        """SELECT ch.*,d.body AS intent,d.rev AS intent_rev,u.body AS usage,u.rev AS usage_rev
+        """SELECT ch.*,d.body AS intent,d.rev AS intent_rev,u.body AS usage,u.rev AS usage_rev,
+               n.body AS unsent,n.rev AS unsent_rev
         FROM charges ch JOIN jobs j ON j.id=ch.job
         LEFT JOIN documents d ON d.run=j.run AND d.iteration=j.iteration AND d.logical_key=ch.id AND d.kind='model_dispatch'
         LEFT JOIN documents u ON u.run=j.run AND u.iteration=j.iteration AND u.logical_key=ch.id AND u.kind='model_usage'
+        LEFT JOIN documents n ON n.run=j.run AND n.iteration=j.iteration AND n.logical_key=ch.id AND n.kind='model_unsent'
         WHERE j.run=? ORDER BY ch.rowid""",
         (c.rid,),
     ).fetchall()
@@ -378,7 +380,8 @@ def summary(c, validation=False, *, iid=None):
         ch["reserved"] for ch in charges if ch["status"] in {"reserved", "unknown"}
     )
     interrupted = sum(bool(s["id"] and not s["result"]) for s in sessions)
-    charged = {ch["job"] for ch in charges}
+    sent = [ch for ch in charges if ch["unsent"] is None]
+    charged = {ch["job"] for ch in sent}
     latest = {s["aid"]: s for s in sessions}
     pending = sum(
         row["id"] is None
@@ -391,7 +394,11 @@ def summary(c, validation=False, *, iid=None):
     )
     blocked = (
         reserved
-        or (charges and charges[-1]["status"] == "released")
+        or (
+            charges
+            and not charges[-1]["unsent"]
+            and charges[-1]["status"] == "released"
+        )
         or plan["opening_spent"] + spent + _estimate(plan) > _ceiling(plan)
     )
     return {
@@ -411,7 +418,8 @@ def summary(c, validation=False, *, iid=None):
         },
         "spent_microdollars": spent,
         "reserved_microdollars": reserved,
-        "calls": len(charges),
+        "calls": len(sent),
+        **({"unsent": len(charges) - len(sent)} if len(charges) != len(sent) else {}),
         **{
             key: sum(ch["status"] == key for ch in charges)
             for key in ("settled", "released", "unknown")
@@ -523,17 +531,26 @@ def _costs(c, plans):
         estimate = _estimate(plan)
         history = calls[ch["job"]]
         retry = intent["retry"]
+        if history and history[-1]["unsent"]:
+            raise IntegrityError("model dispatched after a stopped request")
         if history and history[-1]["status"] == "released":
             previous = json.loads(history[-1]["intent"])
             if previous | {"retry": previous["retry"] + 1} != intent:
                 raise IntegrityError("panel retry changed the pending request")
         elif retry:
             raise IntegrityError("panel retry without a verified rejection")
+        unsent = ch["unsent"] is not None
+        if unsent and (
+            ch["unsent_rev"] != 1
+            or json.loads(ch["unsent"]) != {"job": ch["job"]}
+            or ch["id"] in rejections
+        ):
+            raise IntegrityError("invalid unsent reservation")
         if (
             grants.get(intent["panel_ref"]) != key
             or intent["job"] != ch["job"]
             or ch["reserved"] != estimate
-            or (ch["status"] == "released") != (ch["id"] in rejections)
+            or (ch["status"] == "released") != (unsent or ch["id"] in rejections)
             or ch["id"] in rejections
             and rejections[ch["id"]] != {"job": ch["job"], "status": 429}
             or reserved
@@ -658,7 +675,10 @@ def audit(c, validation=False, *, iid=None):
         ):
             raise IntegrityError("panel work order differs from the session journal")
         history = calls[row["job"]]
-        if history or row["outcome"] not in {"infrastructure", "interrupted"}:
+        if any(not ch["unsent"] for ch in history) or row["outcome"] not in {
+            "infrastructure",
+            "interrupted",
+        }:
             finished.add(a.id)
         sealed = receipts[a.id][row["attempt"] - 1]
         attempt, _ = research.validate_attempt(
@@ -757,23 +777,23 @@ def collect(c, runtime, iid, panel, tested, info, output, kind):
                 raise participant.CaptureError("panel session interrupted") from None
 
     def permit(a, previous):
-        # Only a browser failure before the first provider reservation is
-        # eligible for a fresh context. Never replay a partial paid session.
+        # A fresh context may retry only if the provider was never invoked.
         if previous:
             job = c.read(
                 "attempt_intent", previous[-1]["receipt"]["binding"]["session"]
             )["job"]
-            if c.db.execute("SELECT 1 FROM charges WHERE job=?", (job,)).fetchone():
+            if any(ch["job"] == job and not ch["unsent"] for ch in _charges(c)):
                 return False
         if c.run["reserved"] or c.run["spent"] + _estimate(plan) > _ceiling(plan):
             return False
         last = c.db.execute(
-            """SELECT ch.status FROM charges ch JOIN documents d ON d.logical_key=ch.id
+            """SELECT ch.status,n.id AS unsent FROM charges ch JOIN documents d ON d.logical_key=ch.id
+               LEFT JOIN documents n ON n.run=d.run AND n.kind='model_unsent' AND n.logical_key=ch.id
                WHERE d.run=? AND d.kind='model_dispatch' AND json_extract(d.body,'$.panel_ref')=?
                ORDER BY ch.rowid DESC LIMIT 1""",
             (rid, ref),
         ).fetchone()
-        return not last or last["status"] != "released"
+        return not last or last["status"] != "released" or last["unsent"] is not None
 
     try:
         pilot.collect_attempts(
