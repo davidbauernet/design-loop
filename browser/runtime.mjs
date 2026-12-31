@@ -117,7 +117,7 @@ async function loadFixture(path, expectedDigest) {
   return fixture;
 }
 
-export async function createContext(browser, options) {
+export async function createContext(browser, options, initScript) {
   const appOrigin = options.isolatedOrigin ? `http://${randomUUID()}.localhost` : origin;
   const device = devices[options.device];
   if (!device) throw new Error("Unknown device");
@@ -227,6 +227,9 @@ export async function createContext(browser, options) {
       diagnostics.denied += 1;
       socket.close();
     });
+    // QA supplies its pinned accessibility library before tracing starts.
+    // The worker request cannot supply executable scripts.
+    if (initScript) await context.addInitScript({ content: initScript });
     if (options.trace !== false) {
       await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
     }

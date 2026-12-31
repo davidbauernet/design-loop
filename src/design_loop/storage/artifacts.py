@@ -185,6 +185,19 @@ def _fresh_directory(path: str | Path) -> Path:
     return candidate.resolve()
 
 
+def _base_index(directory: Path) -> tuple[str, dict[str, str]]:
+    """Pin the exact, standalone checkpoint. Never follow a path from a manifest."""
+    with _backup_input(directory / "artifact-index.json") as stream:
+        data = stream.read()
+    try:
+        index = json.loads(data, object_pairs_hook=_unique_json_object)
+        if index["schema_version"] != 1 or not isinstance(index["files"], dict):
+            raise IntegrityError("expected a standalone base checkpoint")
+        return sha256(data).hexdigest(), index["files"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise IntegrityError("invalid base checkpoint index") from exc
+
+
 class ArtifactStore:
     def __init__(self, ledger: Ledger):
         self.ledger = ledger
@@ -344,10 +357,15 @@ class ArtifactStore:
                 removed.append(row["path"])
         return removed
 
-    def backup(self, destination: str | Path) -> Path:
+    def backup(
+        self, destination: str | Path, *, base: str | Path | None = None
+    ) -> Path:
         destination = _fresh_directory(destination)
         if destination.is_relative_to(self.ledger.root):
             raise ValueError("backup destination must be outside the project")
+        base_root = Path(base).resolve() if base is not None else None
+        if base_root is not None and destination.is_relative_to(base_root):
+            raise ValueError("backup destination must be outside the base checkpoint")
         if self.ledger.conn.in_transaction:
             raise ConflictError("backup requires a committed checkpoint")
         temp = Path(mkdtemp(prefix=f".{destination.name}.", dir=destination.parent))
@@ -359,14 +377,14 @@ class ArtifactStore:
                 ).fetchone()
                 if active is not None:
                     raise LeaseError("backup requires a stopped controller checkpoint")
-                self._copy_checkpoint(temp)
+                self._copy_checkpoint(temp, base_root)
             temp.rename(destination)
             return destination
         finally:
             if temp.exists():
                 shutil.rmtree(temp)
 
-    def _copy_checkpoint(self, temp: Path) -> None:
+    def _copy_checkpoint(self, temp: Path, base: Path | None = None) -> None:
         backup_db = temp / "ledger.sqlite"
         with (
             closing(
@@ -418,15 +436,34 @@ class ArtifactStore:
             "artifacts": artifacts,
             "files": files,
         }
+        if base is not None:
+            # Keep the complete inventory and the new SQLite snapshot. An unchanged
+            # file has exactly one source, selected by both relative path and digest.
+            base_digest, original = _base_index(base)
+            for name, digest in files.items():
+                if original.get(name) == digest:
+                    with _backup_input(_project_path(base, name)[1]) as stream:
+                        if file_digest(stream, "sha256").hexdigest() != digest:
+                            raise IntegrityError(f"base checkpoint changed: {name}")
+                    (temp / name).unlink()
+            index.update(schema_version=2, base_index_sha256=base_digest)
         (temp / "artifact-index.json").write_text(
             json.dumps(index, sort_keys=True), encoding="utf-8"
         )
 
     @staticmethod
-    def restore(backup_directory: str | Path, destination: str | Path) -> Path:
+    def restore(
+        backup_directory: str | Path,
+        destination: str | Path,
+        *,
+        base: str | Path | None = None,
+    ) -> Path:
         source = Path(backup_directory).resolve()
         target = _fresh_directory(destination)
-        if target.is_relative_to(source):
+        base_root = Path(base).resolve() if base is not None else None
+        if target.is_relative_to(source) or (
+            base_root is not None and target.is_relative_to(base_root)
+        ):
             raise ValueError("restored project must be outside the backup")
         temp = Path(mkdtemp(prefix=f".{target.name}.", dir=target.parent))
         try:
@@ -434,8 +471,19 @@ class ArtifactStore:
             try:
                 with _backup_input(index_file) as manifest:
                     index = json.load(manifest, object_pairs_hook=_unique_json_object)
-                if index["schema_version"] != 1 or not isinstance(index["files"], dict):
+                if index["schema_version"] not in (1, 2) or not isinstance(
+                    index["files"], dict
+                ):
                     raise IntegrityError("unsupported backup artifact index")
+                original = {}
+                if index["schema_version"] == 2:
+                    if base_root is None:
+                        raise IntegrityError(
+                            "participant evidence requires its base checkpoint"
+                        )
+                    base_digest, original = _base_index(base_root)
+                    if index["base_index_sha256"] != base_digest:
+                        raise IntegrityError("base checkpoint digest mismatch")
                 database_digest = index["database_digest"]
                 if not isinstance(database_digest, str) or not _SHA256.fullmatch(
                     database_digest
@@ -452,7 +500,8 @@ class ArtifactStore:
                         raise IntegrityError(
                             "backup index has an invalid path or file digest"
                         )
-                    paths.add(name)
+                    if original.get(name) != digest:
+                        paths.add(name)
                 if {
                     path.relative_to(source).as_posix() for path in _inventory(source)
                 } != paths:
@@ -464,7 +513,7 @@ class ArtifactStore:
                 )
                 for name, digest in index["files"].items():
                     _verified_copy(
-                        _project_path(source, name)[1],
+                        _project_path(source if name in paths else base_root, name)[1],
                         _project_path(temp, name)[1],
                         digest,
                     )

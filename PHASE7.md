@@ -69,17 +69,23 @@ After reviewing the successful independent authentication run, model, prices and
 
 ## Recheck the evidence offline
 
-When the backup is too large to transfer locally, replay it on a fresh runner. Supply the numeric Actions run ID from the original session URL. The read-only job checks the source workflow, branch and archive digest, then restores the ledger and audits the release, participant and charges. It prints only a summary. It has no Fireworks identity and cannot issue model requests through the session workflow.
+You can replay the saved evidence on a fresh runner without downloading it locally. Supply the numeric Actions run ID from the original session URL. The read-only job checks the source workflow, branch and each archive digest, then restores the ledger and audits the release, participant and charges. It prints only a summary. It has no Fireworks identity and cannot issue model requests through the session workflow.
 
 ```sh
 gh workflow run sandbox-verification.yml --ref phase7-inference -f operation=replay -f evidence_run=ACTIONS_RUN_ID
 ```
 
-The private `participant-evidence` artifact contains a ledger backup including screenshots, trace, video, public input log and charges for a completed attempt. Failed attempts may have only partial evidence. GitHub retains this artifact for seven days and the pre-study checkpoint for one day. Treat downloaded copies as private research material with the same retention limits. Restore into a new directory before verification.
+Keep both private artifacts from the same Actions run. Each expires seven days after its upload. Download both before the earlier expiry and apply the same retention limits to local copies.
+
+- `penny-release` contains the verified build, Git objects and QA measurements. Workspace QA keeps both recordings for any check group with a failed or unavailable gate. Passing groups keep a digest, byte size and event counts per recording alongside the measurements and screenshots. You cannot replay a passing QA trace from its summary.
+- `participant-evidence` contains the updated ledger, charges, full participant trace, video, screenshots, public input log and other new or changed files. Failed attempts may have partial evidence. The version 2 index pins the SHA-256 of the release index. Restore checks each inherited file against the inventory before publishing a project.
+
+Extract each archive to its own directory. Run the offline audit or restore to a fresh project for inspection. Older standalone backups (index version 1) work without `--base` or the Python `base` argument.
 
 ```sh
+python scripts/phase45.py --replay participant-evidence --base penny-release
 python -c 'from design_loop.storage import Ledger
-with Ledger.restore("participant-evidence", "projects/participant") as ledger:
+with Ledger.restore("participant-evidence", "projects/participant", base="penny-release") as ledger:
     print(ledger.conn.execute("SELECT id FROM runs").fetchone()[0])'
 design-loop status RUN_ID --json
 design-loop verify RUN_ID --json

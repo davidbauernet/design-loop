@@ -188,7 +188,7 @@ design-loop build RUN_ID --expected-revision N --request-id UUID --json
 design-loop verify RUN_ID --json
 ```
 
-The default build uses the clean implementation. To reproduce the failure, add `--repair-drill` to the initial build request. Only the known geometry failure qualifies for scripted repair. Use a fresh run for the expanded fixture if the existing handoff predates its additional references. Verification rechecks the stored files, Git revisions and QA measurements without rebuilding. Inspect each attempt's `qa_path` for raw measurements, screenshots, diffs, traces and video, and `bundle_path` for the compiled app.
+The default build uses the clean implementation. To reproduce the failure, add `--repair-drill` to the initial build request. Only the known geometry failure qualifies for scripted repair. Use a fresh run for the expanded fixture if the existing handoff predates its additional references. Verification rechecks the stored files, Git revisions and QA measurements without rebuilding. Inspect each attempt's `qa_path` for measurements, screenshots, diffs and video, and `bundle_path` for the compiled app. Workspace QA keeps full traces for failed or unavailable check groups and trace summaries for passing groups. Participant traces remain intact. See [Phase 7](PHASE7.md) for replay instructions.
 
 Use `python scripts/phase3.py --sandbox-jobs` on a [provisioned host](#phase-1-proofs) to require isolated role shells. The unprivileged controller builds the trusted, pinned Penny source and runs browser QA outside those shells. General untrusted code execution remains disabled.
 

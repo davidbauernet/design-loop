@@ -29,11 +29,11 @@ def prepare(proof):
         ledger.backup(CHECKPOINT)
 
 
-def replay(backup):
+def replay(backup, base=None):
     """Verify a fresh restore without invoking a worker or publishing private inputs."""
     with (
         TemporaryDirectory() as tmp,
-        Ledger.restore(backup, Path(tmp) / "participant") as ledger,
+        Ledger.restore(backup, Path(tmp) / "participant", base=base) as ledger,
     ):
         ((rid,),) = ledger.conn.execute("SELECT id FROM runs").fetchall()
         c = Workspace(ledger, rid, ledger.project_for_run(rid))
@@ -77,7 +77,7 @@ def run():
                     )
         finally:
             # Retain partial captures, usage and unresolved reservations on failure.
-            ledger.backup(EVIDENCE)
+            ledger.backup(EVIDENCE, base=CHECKPOINT)
         print(json.dumps(result, sort_keys=True))
         if not result["counted"]:
             raise RuntimeError("participant session lacked valid evidence")
@@ -90,10 +90,15 @@ if __name__ == "__main__":
     mode.add_argument("--prepare", type=Path)
     mode.add_argument("--replay", type=Path)
     mode.add_argument("--billable-session", action="store_true")
+    parser.add_argument(
+        "--base", type=Path, help="Original penny-release for a split replay"
+    )
     args = parser.parse_args()
+    if args.base and not args.replay:
+        parser.error("--base requires --replay")
     if args.prepare:
         prepare(args.prepare)
     elif args.replay:
-        print(json.dumps(replay(args.replay), sort_keys=True))
+        print(json.dumps(replay(args.replay, args.base), sort_keys=True))
     else:
         run()

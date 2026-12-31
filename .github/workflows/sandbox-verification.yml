@@ -76,7 +76,7 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
           .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
-      - name: Fetch the original participant backup and check its digest
+      - name: Fetch and verify the original evidence artifacts
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.evidence_run }}
@@ -89,35 +89,53 @@ jobs:
             .head_repository.full_name == env.GITHUB_REPOSITORY and
             .head_branch == env.GITHUB_REF_NAME and .event == "workflow_dispatch" and
             .path == ".github/workflows/sandbox-verification.yml" and .status == "completed"'
-          artifact=$(gh api "$api/runs/$SOURCE_RUN/artifacts?name=participant-evidence")
-          id=$(jq -er 'select(.total_count == 1) | .artifacts[0] |
-            select(.name == "participant-evidence" and .expired == false) | .id' <<<"$artifact")
-          digest=$(jq -er '.artifacts[0].digest' <<<"$artifact")
-          [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          gh api "$api/artifacts/$id/zip" > evidence.zip
-          echo "${digest#sha256:}  evidence.zip" | sha256sum --check
-          echo "Verified artifact $id $digest from run $SOURCE_RUN"
+          download_artifact() {
+            local name=$1 file=$2 artifact id digest
+            artifact=$(gh api "$api/runs/$SOURCE_RUN/artifacts?name=$name")
+            id=$(jq -er --arg name "$name" 'select(.total_count == 1) | .artifacts[0] |
+              select(.name == $name and .expired == false) | .id' <<<"$artifact")
+            digest=$(jq -er '.artifacts[0].digest' <<<"$artifact")
+            [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh api "$api/artifacts/$id/zip" > "$file"
+            echo "${digest#sha256:}  $file" | sha256sum --check
+            echo "Verified artifact $id $digest from run $SOURCE_RUN"
+          }
+          download_artifact participant-evidence evidence.zip
+          version=$(unzip -p evidence.zip artifact-index.json | jq -er '.schema_version')
+          case "$version" in
+            1) ;; # Standalone legacy backup
+            2) download_artifact penny-release release.zip ;;
+            *) exit 1 ;;
+          esac
       - name: Restore and audit without provider credentials
         run: |
           umask 077
           .venv/bin/python -I - <<'PY'
           from collections import Counter
+          from pathlib import Path
           from zipfile import ZipFile
 
-          sizes = Counter()
-          with ZipFile("evidence.zip") as archive:
-              for item in archive.infolist():
-                  if "/candidates/" in item.filename:
-                      group = "QA traces" if item.filename.endswith("/trace.zip") else "Other candidate files"
-                  elif "/sessions/" in item.filename:
-                      group = "Participant evidence"
-                  else:
-                      group = "Project and ledger"
-                  sizes[group] += item.compress_size
-              print("Compressed bytes by group", dict(sizes))
-              archive.extractall("participant-evidence")
+          def extract(path, target):
+              sizes = Counter()
+              with ZipFile(path) as archive:
+                  for item in archive.infolist():
+                      if "/candidates/" in item.filename:
+                          group = "QA traces" if item.filename.endswith("/trace.zip") else "Other candidate files"
+                      elif "/sessions/" in item.filename:
+                          group = "Participant evidence"
+                      else:
+                          group = "Project and ledger"
+                      sizes[group] += item.compress_size
+                  print(target, "Compressed bytes by group", dict(sizes))
+                  archive.extractall(target)
+
+          extract("evidence.zip", "participant-evidence")
+          if Path("release.zip").exists():
+              extract("release.zip", "penny-release")
           PY
-          .venv/bin/python -I scripts/phase45.py --replay participant-evidence
+          args=()
+          if [[ -f release.zip ]]; then args=(--base penny-release); fi
+          .venv/bin/python -I scripts/phase45.py --replay participant-evidence "${args[@]}"
 
   authenticate:
     if: >-
@@ -210,7 +228,7 @@ jobs:
           name: penny-release
           path: test-results/penny-release/
           include-hidden-files: true
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
       - name: Report sandbox policy denials

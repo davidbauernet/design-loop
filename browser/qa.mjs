@@ -196,7 +196,6 @@ export function compareImages(expected, actual, masks, threshold) {
 }
 
 async function auditScreen(page) {
-  await page.evaluate(axe.source);
   const results = await page.evaluate(async () => {
     const axe = window.axe;
     const options = { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } };
@@ -261,7 +260,7 @@ async function measureDevice(browser, options, device, designDir, manifest, appr
   const dir = device;
   const runtime = await createContext(browser, {
     ...options, output_dir: privatePath(options.output_dir, dir), device, video: false, expectedFixtureErrors: true,
-  });
+  }, axe.source);
   const measured = { coverage: [], geometry: [], visual: [], runtime: [], accessibility: [] };
   const { page, output } = runtime;
   try {
