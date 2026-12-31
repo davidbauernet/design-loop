@@ -358,3 +358,7 @@ design-loop doctor --legacy-host
 ```
 
 The last command reports blockers when live prerequisites remain unverified. It does not send prompts, expose keys or mutate the Paper workspace. See [the operator skill](.agents/skills/design-loop/SKILL.md) for review and handoff instructions.
+
+## Acknowledgements
+
+Thanks to [RunsOn](https://runs-on.com) for providing a free non-commercial license for our GitHub Actions runners.
